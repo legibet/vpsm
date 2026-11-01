@@ -5,75 +5,297 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
+// excludedDirNames are skipped by default: they are large, rebuilt per machine
+// (npm install, uv sync), and rarely work when copied to another host.
+var excludedDirNames = []string{"node_modules", ".venv", "venv", "__pycache__"}
+
+type itemKind int
+
+const (
+	itemFile itemKind = iota
+	itemDir
+	itemSymlink
+)
+
+func (k itemKind) String() string {
+	switch k {
+	case itemDir:
+		return "directory"
+	case itemSymlink:
+		return "symlink"
+	default:
+		return "file"
+	}
+}
+
 type transferItem struct {
-	localPath  string
-	remotePath string
+	kind       itemKind
+	src        string
+	dst        string
 	size       int64
 	mode       os.FileMode
-	dir        bool
 	modTime    time.Time
+	linkTarget string
 }
 
-type transferPlan struct {
-	items      []transferItem
-	bytesTotal int64
-	filesTotal int
+// TransferPlan is a scanned source tree that has not been transferred yet.
+type TransferPlan struct {
+	Upload bool
+	// Symlinks counts symlinks found outside excluded directories.
+	Symlinks int
+	// ExcludedDirs lists the distinct names of directories that were not scanned.
+	ExcludedDirs []string
+
+	items    []transferItem
+	excluded []transferItem
+	scanner  scanner
 }
 
-func (f *RemoteFS) UploadPathContext(ctx context.Context, localPath, remotePath string, progress func(TransferProgress)) error {
-	plan, err := buildUploadPlan(localPath, remotePath)
-	if err != nil {
-		return err
-	}
-
-	return f.runTransfer(ctx, "upload", plan, progress, func(item transferItem, state *transferState) error {
-		if item.dir {
-			return f.client.MkdirAll(item.remotePath)
-		}
-
-		return f.uploadFileAtomically(ctx, item, state)
-	})
+type TransferOptions struct {
+	IncludeExcludedDirs bool
+	SkipSymlinks        bool
 }
 
-func (f *RemoteFS) DownloadPathContext(ctx context.Context, remotePath, localPath string, progress func(TransferProgress)) error {
-	plan, err := f.buildDownloadPlan(ctx, remotePath, localPath)
-	if err != nil {
-		return err
-	}
+// scanner walks the source side of a transfer. The selected root is followed
+// if it is a symlink; symlinks inside the tree are recorded as links.
+type scanner struct {
+	stat     func(path string) (Entry, error)
+	readDir  func(ctx context.Context, dir string) ([]Entry, error)
+	readLink func(path string) (string, error)
+	srcJoin  func(elem ...string) string
+	dstJoin  func(elem ...string) string
+}
 
-	return f.runTransfer(ctx, "download", plan, progress, func(item transferItem, state *transferState) error {
-		if item.dir {
-			if err := os.MkdirAll(item.localPath, 0o755); err != nil {
-				return fmt.Errorf("create local directory %q: %w", item.localPath, err)
+func (f *RemoteFS) PlanUpload(ctx context.Context, localPath, remotePath string) (*TransferPlan, error) {
+	s := scanner{
+		stat: func(p string) (Entry, error) {
+			info, err := os.Stat(p)
+			if err != nil {
+				return Entry{}, fmt.Errorf("stat local path %q: %w", p, err)
 			}
-			return nil
+			return EntryFromFileInfo(p, info), nil
+		},
+		readDir: func(_ context.Context, dir string) ([]Entry, error) {
+			return listLocalDir(dir)
+		},
+		readLink: func(p string) (string, error) {
+			target, err := os.Readlink(p)
+			return filepath.ToSlash(target), err
+		},
+		srcJoin: filepath.Join,
+		dstJoin: path.Join,
+	}
+	return s.scan(ctx, true, localPath, remotePath)
+}
+
+func (f *RemoteFS) PlanDownload(ctx context.Context, remotePath, localPath string) (*TransferPlan, error) {
+	s := scanner{
+		stat: func(p string) (Entry, error) {
+			info, err := f.client.Stat(p)
+			if err != nil {
+				return Entry{}, fmt.Errorf("stat remote path %q: %w", p, err)
+			}
+			return EntryFromFileInfo(p, info), nil
+		},
+		readDir: f.listDir,
+		readLink: func(p string) (string, error) {
+			target, err := f.client.ReadLink(p)
+			return filepath.FromSlash(target), err
+		},
+		srcJoin: path.Join,
+		dstJoin: filepath.Join,
+	}
+	return s.scan(ctx, false, remotePath, localPath)
+}
+
+func (s scanner) scan(ctx context.Context, upload bool, src, dst string) (*TransferPlan, error) {
+	root, err := s.stat(src)
+	if err != nil {
+		return nil, err
+	}
+
+	plan := &TransferPlan{Upload: upload, scanner: s}
+	if !root.IsDir {
+		plan.items = append(plan.items, transferItem{kind: itemFile, src: src, dst: dst, size: root.Size, mode: root.Mode, modTime: root.ModTime})
+		return plan, nil
+	}
+
+	plan.items = append(plan.items, transferItem{kind: itemDir, src: src, dst: dst})
+	if err := s.walk(ctx, plan, src, dst, true); err != nil {
+		return nil, fmt.Errorf("scan %q: %w", src, err)
+	}
+	return plan, nil
+}
+
+func (s scanner) walk(ctx context.Context, plan *TransferPlan, src, dst string, exclude bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	entries, err := s.readDir(ctx, src)
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range entries {
+		item := transferItem{
+			src:     s.srcJoin(src, entry.Name),
+			dst:     s.dstJoin(dst, entry.Name),
+			size:    entry.Size,
+			mode:    entry.Mode,
+			modTime: entry.ModTime,
 		}
 
+		switch {
+		case entry.Mode&os.ModeSymlink != 0:
+			target, err := s.readLink(item.src)
+			if err != nil {
+				return fmt.Errorf("read symlink %q: %w", item.src, err)
+			}
+			item.kind = itemSymlink
+			item.linkTarget = target
+			plan.items = append(plan.items, item)
+			plan.Symlinks++
+		case entry.IsDir && exclude && slices.Contains(excludedDirNames, entry.Name):
+			item.kind = itemDir
+			plan.excluded = append(plan.excluded, item)
+			if !slices.Contains(plan.ExcludedDirs, entry.Name) {
+				plan.ExcludedDirs = append(plan.ExcludedDirs, entry.Name)
+			}
+		case entry.IsDir:
+			item.kind = itemDir
+			plan.items = append(plan.items, item)
+			if err := s.walk(ctx, plan, item.src, item.dst, exclude); err != nil {
+				return err
+			}
+		default:
+			item.kind = itemFile
+			plan.items = append(plan.items, item)
+		}
+	}
+	return nil
+}
+
+// includeExcluded scans the excluded directories in full and adds them to the plan.
+func (p *TransferPlan) includeExcluded(ctx context.Context) error {
+	excluded := p.excluded
+	p.excluded = nil
+	for _, dir := range excluded {
+		p.items = append(p.items, dir)
+		if err := p.scanner.walk(ctx, p, dir.src, dir.dst, false); err != nil {
+			return fmt.Errorf("scan %q: %w", dir.src, err)
+		}
+	}
+	return nil
+}
+
+func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts TransferOptions, progress func(TransferProgress)) error {
+	if opts.IncludeExcludedDirs {
+		if err := plan.includeExcluded(ctx); err != nil {
+			return err
+		}
+	}
+
+	direction := "download"
+	if plan.Upload {
+		direction = "upload"
+	}
+
+	items := make([]transferItem, 0, len(plan.items))
+	state := &transferState{progress: TransferProgress{Direction: direction}, emit: progress}
+	for _, item := range plan.items {
+		if item.kind == itemSymlink && opts.SkipSymlinks {
+			continue
+		}
+		items = append(items, item)
+		if item.kind == itemFile {
+			state.progress.BytesTotal += item.size
+			state.progress.ItemsTotal++
+		}
+	}
+	state.emitProgress()
+
+	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		if item.kind == itemFile {
+			state.progress.CurrentPath = item.src
+			state.progress.CurrentBytes = 0
+			state.progress.CurrentTotal = item.size
+			state.emitProgress()
+		}
+
+		if err := f.transferItem(ctx, plan.Upload, item, state); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
+			return fmt.Errorf("%s %s %q: %w", direction, item.kind, item.src, err)
+		}
+
+		if item.kind == itemFile {
+			state.progress.ItemsDone++
+			state.progress.CurrentBytes = item.size
+			state.emitProgress()
+		}
+	}
+
+	state.progress.Completed = true
+	state.progress.CurrentPath = ""
+	state.progress.CurrentBytes = 0
+	state.progress.CurrentTotal = 0
+	state.emitProgress()
+	return nil
+}
+
+func (f *RemoteFS) transferItem(ctx context.Context, upload bool, item transferItem, state *transferState) error {
+	switch {
+	case item.kind == itemDir && upload:
+		return f.client.MkdirAll(item.dst)
+	case item.kind == itemDir:
+		return os.MkdirAll(item.dst, 0o755)
+	case item.kind == itemSymlink && upload:
+		if err := f.client.Remove(item.dst); err != nil && !isRemoteNotExist(err) {
+			return fmt.Errorf("remove existing remote path %q: %w", item.dst, err)
+		}
+		return f.client.Symlink(item.linkTarget, item.dst)
+	case item.kind == itemSymlink:
+		if err := os.Remove(item.dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove existing local path %q: %w", item.dst, err)
+		}
+		if err := os.Symlink(item.linkTarget, item.dst); err != nil {
+			return fmt.Errorf("%w (choose to skip symlinks if links cannot be created here)", err)
+		}
+		return nil
+	case upload:
+		return f.uploadFileAtomically(ctx, item, state)
+	default:
 		return f.downloadFileAtomically(ctx, item, state)
-	})
+	}
 }
 
 func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, state *transferState) (err error) {
-	if err := f.client.MkdirAll(path.Dir(item.remotePath)); err != nil {
-		return fmt.Errorf("create remote parent directory for %q: %w", item.remotePath, err)
+	if err := f.client.MkdirAll(path.Dir(item.dst)); err != nil {
+		return fmt.Errorf("create remote parent directory for %q: %w", item.dst, err)
 	}
 
-	source, err := os.Open(item.localPath)
+	source, err := os.Open(item.src)
 	if err != nil {
-		return fmt.Errorf("open local file %q: %w", item.localPath, err)
+		return fmt.Errorf("open local file %q: %w", item.src, err)
 	}
 	defer func() {
 		_ = source.Close()
 	}()
 
-	tempPath := tempRemotePath(item.remotePath)
+	tempPath := tempRemotePath(item.dst)
 	_ = f.client.Remove(tempPath)
 
 	target, err := f.clientWriter(tempPath, item.mode)
@@ -89,7 +311,7 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 		return baseErr
 	}
 
-	if err := copyWithProgress(ctx, source, target, item.size, item.localPath, state); err != nil {
+	if err := copyWithProgress(ctx, source, target, item.size, item.src, state); err != nil {
 		_ = target.Close()
 		return cleanupTemp(err)
 	}
@@ -99,7 +321,7 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 	if err := f.client.Chtimes(tempPath, item.modTime, item.modTime); err != nil {
 		return cleanupTemp(fmt.Errorf("set remote times for %q: %w", tempPath, err))
 	}
-	if err := f.replaceFile(tempPath, item.remotePath); err != nil {
+	if err := f.replaceFile(tempPath, item.dst); err != nil {
 		return cleanupTemp(err)
 	}
 
@@ -107,11 +329,11 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 }
 
 func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem, state *transferState) (err error) {
-	if err := os.MkdirAll(filepath.Dir(item.localPath), 0o755); err != nil {
-		return fmt.Errorf("create local parent directory for %q: %w", item.localPath, err)
+	if err := os.MkdirAll(filepath.Dir(item.dst), 0o755); err != nil {
+		return fmt.Errorf("create local parent directory for %q: %w", item.dst, err)
 	}
 
-	source, _, err := f.clientReader(item.remotePath)
+	source, _, err := f.clientReader(item.src)
 	if err != nil {
 		return err
 	}
@@ -119,7 +341,7 @@ func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem
 		_ = source.Close()
 	}()
 
-	tempPath := tempLocalPath(item.localPath)
+	tempPath := tempLocalPath(item.dst)
 	_ = os.Remove(tempPath)
 
 	target, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, item.mode.Perm())
@@ -135,7 +357,7 @@ func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem
 		return baseErr
 	}
 
-	if err := copyWithProgress(ctx, source, target, item.size, item.remotePath, state); err != nil {
+	if err := copyWithProgress(ctx, source, target, item.size, item.src, state); err != nil {
 		_ = target.Close()
 		return cleanupTemp(err)
 	}
@@ -145,254 +367,16 @@ func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem
 	if err := os.Chtimes(tempPath, item.modTime, item.modTime); err != nil {
 		return cleanupTemp(fmt.Errorf("set local times for %q: %w", tempPath, err))
 	}
-	if err := os.Rename(tempPath, item.localPath); err != nil {
-		return cleanupTemp(fmt.Errorf("replace local file %q with %q: %w", item.localPath, tempPath, err))
+	if err := os.Rename(tempPath, item.dst); err != nil {
+		return cleanupTemp(fmt.Errorf("replace local file %q with %q: %w", item.dst, tempPath, err))
 	}
 
 	return nil
-}
-
-func buildUploadPlan(localPath, remotePath string) (transferPlan, error) {
-	entry, err := StatLocal(localPath)
-	if err != nil {
-		return transferPlan{}, err
-	}
-	if entry.Mode&os.ModeSymlink != 0 {
-		return transferPlan{}, fmt.Errorf("symlink transfers are not supported yet: %s", localPath)
-	}
-
-	if !entry.IsDir {
-		return transferPlan{
-			items: []transferItem{{
-				localPath:  localPath,
-				remotePath: remotePath,
-				mode:       entry.Mode,
-				modTime:    entry.ModTime,
-				size:       entry.Size,
-			}},
-			bytesTotal: entry.Size,
-			filesTotal: 1,
-		}, nil
-	}
-
-	items := []transferItem{{
-		localPath:  localPath,
-		remotePath: remotePath,
-		mode:       entry.Mode,
-		modTime:    entry.ModTime,
-		dir:        true,
-	}}
-
-	var bytesTotal int64
-	filesTotal := 0
-
-	err = filepath.WalkDir(localPath, func(current string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if current == localPath {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlink transfers are not supported yet: %s", current)
-		}
-
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-
-		rel, err := filepath.Rel(localPath, current)
-		if err != nil {
-			return err
-		}
-		remoteItemPath := path.Join(remotePath, filepath.ToSlash(rel))
-		item := transferItem{
-			localPath:  current,
-			remotePath: remoteItemPath,
-			mode:       info.Mode(),
-			modTime:    info.ModTime(),
-			size:       info.Size(),
-			dir:        info.IsDir(),
-		}
-		items = append(items, item)
-		if !item.dir {
-			bytesTotal += item.size
-			filesTotal++
-		}
-		return nil
-	})
-	if err != nil {
-		return transferPlan{}, fmt.Errorf("build upload plan for %q: %w", localPath, err)
-	}
-
-	return transferPlan{
-		items:      items,
-		bytesTotal: bytesTotal,
-		filesTotal: filesTotal,
-	}, nil
-}
-
-func (f *RemoteFS) buildDownloadPlan(ctx context.Context, remotePath, localPath string) (transferPlan, error) {
-	entry, err := f.Stat(remotePath)
-	if err != nil {
-		return transferPlan{}, err
-	}
-	return buildDownloadPlanWithReader(ctx, entry, localPath, func(ctx context.Context, remoteBase string) ([]Entry, error) {
-		children, err := f.client.ReadDirContext(ctx, remoteBase)
-		if err != nil {
-			return nil, fmt.Errorf("read remote directory %q: %w", remoteBase, err)
-		}
-
-		entries := make([]Entry, 0, len(children))
-		for _, child := range children {
-			entries = append(entries, EntryFromFileInfo(path.Join(remoteBase, child.Name()), child))
-		}
-		SortEntries(entries)
-		return entries, nil
-	})
-}
-
-type remoteDirReader func(context.Context, string) ([]Entry, error)
-
-func buildDownloadPlanWithReader(ctx context.Context, root Entry, localPath string, readDir remoteDirReader) (transferPlan, error) {
-	remotePath := root.Path
-	if root.Mode&os.ModeSymlink != 0 {
-		return transferPlan{}, fmt.Errorf("symlink transfers are not supported yet: %s", remotePath)
-	}
-
-	if !root.IsDir {
-		return transferPlan{
-			items: []transferItem{{
-				localPath:  localPath,
-				remotePath: remotePath,
-				mode:       root.Mode,
-				modTime:    root.ModTime,
-				size:       root.Size,
-			}},
-			bytesTotal: root.Size,
-			filesTotal: 1,
-		}, nil
-	}
-
-	items := []transferItem{{
-		localPath:  localPath,
-		remotePath: remotePath,
-		mode:       root.Mode,
-		modTime:    root.ModTime,
-		dir:        true,
-	}}
-
-	var bytesTotal int64
-	filesTotal := 0
-
-	var walk func(remoteBase, localBase string) error
-	walk = func(remoteBase, localBase string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		entries, err := readDir(ctx, remoteBase)
-		if err != nil {
-			return err
-		}
-
-		for _, child := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if child.Mode&os.ModeSymlink != 0 {
-				return fmt.Errorf("symlink transfers are not supported yet: %s", child.Path)
-			}
-
-			localChild := filepath.Join(localBase, child.Name)
-			items = append(items, transferItem{
-				localPath:  localChild,
-				remotePath: child.Path,
-				mode:       child.Mode,
-				modTime:    child.ModTime,
-				size:       child.Size,
-				dir:        child.IsDir,
-			})
-			if child.IsDir {
-				if err := walk(child.Path, localChild); err != nil {
-					return err
-				}
-				continue
-			}
-
-			bytesTotal += child.Size
-			filesTotal++
-		}
-		return nil
-	}
-
-	if err := walk(remotePath, localPath); err != nil {
-		return transferPlan{}, fmt.Errorf("build download plan for %q: %w", remotePath, err)
-	}
-
-	return transferPlan{
-		items:      items,
-		bytesTotal: bytesTotal,
-		filesTotal: filesTotal,
-	}, nil
 }
 
 type transferState struct {
-	progress  TransferProgress
-	bytesDone int64
-	itemsDone int
-	emit      func(TransferProgress)
-}
-
-func (f *RemoteFS) runTransfer(ctx context.Context, direction string, plan transferPlan, progress func(TransferProgress), runItem func(item transferItem, state *transferState) error) error {
-	state := &transferState{
-		progress: TransferProgress{
-			Direction:  direction,
-			BytesTotal: plan.bytesTotal,
-			ItemsTotal: plan.filesTotal,
-		},
-		emit: progress,
-	}
-	state.emitProgress()
-
-	for _, item := range plan.items {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		if !item.dir {
-			state.progress.CurrentPath = pathLabel(direction, item)
-			state.progress.CurrentBytes = 0
-			state.progress.CurrentTotal = item.size
-			state.emitProgress()
-		}
-
-		if err := runItem(item, state); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return err
-			}
-			if item.dir {
-				return fmt.Errorf("%s directory %q: %w", direction, pathLabel(direction, item), err)
-			}
-			return fmt.Errorf("%s file %q: %w", direction, pathLabel(direction, item), err)
-		}
-
-		if !item.dir {
-			state.itemsDone++
-			state.progress.ItemsDone = state.itemsDone
-			state.progress.CurrentBytes = item.size
-			state.progress.CurrentTotal = item.size
-			state.emitProgress()
-		}
-	}
-
-	state.progress.Completed = true
-	state.progress.CurrentPath = ""
-	state.progress.CurrentBytes = 0
-	state.progress.CurrentTotal = 0
-	state.emitProgress()
-	return nil
+	progress TransferProgress
+	emit     func(TransferProgress)
 }
 
 func copyWithProgress(ctx context.Context, source io.Reader, target io.Writer, size int64, currentPath string, state *transferState) error {
@@ -412,9 +396,8 @@ func copyWithProgress(ctx context.Context, source io.Reader, target io.Writer, s
 				return io.ErrShortWrite
 			}
 
-			state.bytesDone += int64(written)
 			state.progress.CurrentPath = currentPath
-			state.progress.BytesDone = state.bytesDone
+			state.progress.BytesDone += int64(written)
 			state.progress.CurrentBytes += int64(written)
 			state.progress.CurrentTotal = size
 			state.emitProgress()
@@ -434,13 +417,6 @@ func (s *transferState) emitProgress() {
 		return
 	}
 	s.emit(s.progress)
-}
-
-func pathLabel(direction string, item transferItem) string {
-	if direction == "download" {
-		return item.remotePath
-	}
-	return item.localPath
 }
 
 func tempRemotePath(targetPath string) string {

@@ -14,14 +14,11 @@ import (
 type stubFileBrowserRemote struct {
 	renameOld string
 	renameNew string
+	transfers chan filexfer.TransferOptions
 }
 
 func (s *stubFileBrowserRemote) ReadDir(ctx context.Context, dirPath string, showHidden bool) ([]filexfer.Entry, error) {
 	return nil, nil
-}
-
-func (s *stubFileBrowserRemote) Stat(fullPath string) (filexfer.Entry, error) {
-	return filexfer.Entry{}, nil
 }
 
 func (s *stubFileBrowserRemote) Exists(fullPath string) (bool, error) {
@@ -42,11 +39,16 @@ func (s *stubFileBrowserRemote) Remove(fullPath string) error {
 	return nil
 }
 
-func (s *stubFileBrowserRemote) UploadPathContext(ctx context.Context, localPath, remotePath string, progress func(filexfer.TransferProgress)) error {
-	return nil
+func (s *stubFileBrowserRemote) PlanUpload(ctx context.Context, localPath, remotePath string) (*filexfer.TransferPlan, error) {
+	return &filexfer.TransferPlan{Upload: true}, nil
 }
 
-func (s *stubFileBrowserRemote) DownloadPathContext(ctx context.Context, remotePath, localPath string, progress func(filexfer.TransferProgress)) error {
+func (s *stubFileBrowserRemote) PlanDownload(ctx context.Context, remotePath, localPath string) (*filexfer.TransferPlan, error) {
+	return &filexfer.TransferPlan{}, nil
+}
+
+func (s *stubFileBrowserRemote) Transfer(ctx context.Context, plan *filexfer.TransferPlan, opts filexfer.TransferOptions, progress func(filexfer.TransferProgress)) error {
+	s.transfers <- opts
 	return nil
 }
 
@@ -370,5 +372,108 @@ func TestSearchEmptyStateMentionsFilter(t *testing.T) {
 	rendered := m.renderFilePane(m.localPane, 56, 16)
 	if !strings.Contains(rendered, "No files match the current filter.") {
 		t.Fatalf("expected filter empty state, got %q", rendered)
+	}
+}
+
+func scannedModel(remote *stubFileBrowserRemote, exists bool, plan *filexfer.TransferPlan) fileBrowserModel {
+	m := testFileBrowserModel()
+	m.ctx = context.Background()
+	m.remote = remote
+	m.mode = fileBrowserModeScan
+	m.scanCancel = func() {}
+
+	updated, _ := m.Update(transferScannedMsg{
+		ctx:        context.Background(),
+		side:       browserSideRemote,
+		source:     filexfer.Entry{Name: "app", Path: "/tmp/project/app", IsDir: true},
+		targetPath: "/srv/project/app",
+		exists:     exists,
+		plan:       plan,
+	})
+	return updated.(fileBrowserModel)
+}
+
+func TestTransferScanWithoutChoicesStartsImmediately(t *testing.T) {
+	t.Parallel()
+
+	remote := &stubFileBrowserRemote{transfers: make(chan filexfer.TransferOptions, 1)}
+	got := scannedModel(remote, false, &filexfer.TransferPlan{Upload: true})
+
+	if got.mode != fileBrowserModeTransfer {
+		t.Fatalf("expected transfer to start, got mode %v", got.mode)
+	}
+	if opts := <-remote.transfers; opts != (filexfer.TransferOptions{}) {
+		t.Fatalf("expected default options, got %#v", opts)
+	}
+}
+
+func TestTransferDialogShowsForExistingTarget(t *testing.T) {
+	t.Parallel()
+
+	got := scannedModel(&stubFileBrowserRemote{}, true, &filexfer.TransferPlan{Upload: true})
+
+	if got.mode != fileBrowserModeTransferDialog {
+		t.Fatalf("expected transfer dialog, got mode %v", got.mode)
+	}
+	if !strings.Contains(got.renderTransferDialog(80), "already exists") {
+		t.Fatal("expected overwrite notice in dialog")
+	}
+}
+
+func TestTransferDialogChoicesSetOptions(t *testing.T) {
+	t.Parallel()
+
+	remote := &stubFileBrowserRemote{transfers: make(chan filexfer.TransferOptions, 1)}
+	m := scannedModel(remote, false, &filexfer.TransferPlan{Upload: true, ExcludedDirs: []string{"node_modules"}})
+
+	if got := len(m.dialog.choices()); got != 1 {
+		t.Fatalf("expected only the excluded dirs choice, got %d", got)
+	}
+
+	// Including excluded dirs reveals the symlink choice, since they were not scanned.
+	keys := []tea.KeyPressMsg{
+		{Code: tea.KeySpace},
+		{Code: tea.KeyDown},
+		{Code: tea.KeySpace},
+		{Code: tea.KeyEnter},
+	}
+	for _, key := range keys {
+		updated, _ := m.Update(key)
+		m = updated.(fileBrowserModel)
+	}
+
+	if m.mode != fileBrowserModeTransfer {
+		t.Fatalf("expected transfer to start, got mode %v", m.mode)
+	}
+	want := filexfer.TransferOptions{IncludeExcludedDirs: true, SkipSymlinks: true}
+	if opts := <-remote.transfers; opts != want {
+		t.Fatalf("expected %#v, got %#v", want, opts)
+	}
+}
+
+func TestCanceledScanResultIsDropped(t *testing.T) {
+	t.Parallel()
+
+	m := testFileBrowserModel()
+	m.ctx = context.Background()
+	m.remote = &stubFileBrowserRemote{}
+	m.localPane.cursor = 1
+	updated, cmd := m.prepareTransfer()
+	m = updated.(fileBrowserModel)
+	if m.mode != fileBrowserModeScan {
+		t.Fatalf("expected scan mode, got %v", m.mode)
+	}
+
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = updated.(fileBrowserModel)
+	if m.mode != fileBrowserModeBrowse {
+		t.Fatalf("expected browse mode after cancel, got %v", m.mode)
+	}
+
+	// The scan finishes after the cancel; its result must not start a transfer.
+	updated, _ = m.Update(cmd())
+	m = updated.(fileBrowserModel)
+	if m.mode != fileBrowserModeBrowse || m.transfer != nil {
+		t.Fatalf("expected stale scan result to be dropped, got mode %v", m.mode)
 	}
 }

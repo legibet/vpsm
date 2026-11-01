@@ -20,13 +20,13 @@ import (
 
 type FileBrowserRemote interface {
 	ReadDir(ctx context.Context, dirPath string, showHidden bool) ([]filexfer.Entry, error)
-	Stat(fullPath string) (filexfer.Entry, error)
 	Exists(fullPath string) (bool, error)
 	Mkdir(fullPath string) error
 	Rename(oldPath, newPath string) error
 	Remove(fullPath string) error
-	UploadPathContext(ctx context.Context, localPath, remotePath string, progress func(filexfer.TransferProgress)) error
-	DownloadPathContext(ctx context.Context, remotePath, localPath string, progress func(filexfer.TransferProgress)) error
+	PlanUpload(ctx context.Context, localPath, remotePath string) (*filexfer.TransferPlan, error)
+	PlanDownload(ctx context.Context, remotePath, localPath string) (*filexfer.TransferPlan, error)
+	Transfer(ctx context.Context, plan *filexfer.TransferPlan, opts filexfer.TransferOptions, progress func(filexfer.TransferProgress)) error
 }
 
 type FileBrowserOptions struct {
@@ -51,6 +51,8 @@ const (
 	fileBrowserModeSearch
 	fileBrowserModePrompt
 	fileBrowserModeConfirm
+	fileBrowserModeScan
+	fileBrowserModeTransferDialog
 	fileBrowserModeTransfer
 )
 
@@ -59,13 +61,6 @@ type promptKind int
 const (
 	promptKindMkdir promptKind = iota
 	promptKindRename
-)
-
-type confirmKind int
-
-const (
-	confirmKindDelete confirmKind = iota
-	confirmKindTransfer
 )
 
 type paneLoadedMsg struct {
@@ -84,11 +79,13 @@ type opResultMsg struct {
 	err        error
 }
 
-type transferCheckMsg struct {
+type transferScannedMsg struct {
+	ctx        context.Context
 	side       browserSide
 	source     filexfer.Entry
 	targetPath string
 	exists     bool
+	plan       *filexfer.TransferPlan
 	err        error
 }
 
@@ -232,12 +229,40 @@ type promptState struct {
 }
 
 type confirmState struct {
-	kind       confirmKind
+	side    browserSide
+	source  filexfer.Entry
+	title   string
+	message string
+}
+
+type transferChoice int
+
+const (
+	transferChoiceExcludedDirs transferChoice = iota
+	transferChoiceSymlinks
+)
+
+// transferDialog asks how to handle the scanned transfer before it starts.
+type transferDialog struct {
 	side       browserSide
 	source     filexfer.Entry
 	targetPath string
-	title      string
-	message    string
+	exists     bool
+	plan       *filexfer.TransferPlan
+	opts       filexfer.TransferOptions
+	cursor     int
+}
+
+func (d transferDialog) choices() []transferChoice {
+	var choices []transferChoice
+	if len(d.plan.ExcludedDirs) > 0 {
+		choices = append(choices, transferChoiceExcludedDirs)
+	}
+	// Excluded directories were not scanned, so they may contain symlinks.
+	if d.plan.Symlinks > 0 || d.opts.IncludeExcludedDirs {
+		choices = append(choices, transferChoiceSymlinks)
+	}
+	return choices
 }
 
 type searchState struct {
@@ -291,6 +316,8 @@ type fileBrowserModel struct {
 	search     searchState
 	prompt     promptState
 	confirm    confirmState
+	dialog     transferDialog
+	scanCancel context.CancelFunc
 	transfer   *liveTransfer
 	remote     FileBrowserRemote
 	quitting   bool
@@ -380,31 +407,40 @@ func (m fileBrowserModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setStatus(msg.status, msg.kind)
 		m.mode = fileBrowserModeBrowse
 		return m, loadPaneCmd(m.ctx, msg.side, m.pane(msg.side).cwd, m.showHidden, m.remote, msg.selectName)
-	case transferCheckMsg:
+	case transferScannedMsg:
+		// A canceled scan was already closed by updateScanMode.
+		if msg.ctx.Err() != nil {
+			return m, nil
+		}
+		m.scanCancel()
+		m.scanCancel = nil
+		m.mode = fileBrowserModeBrowse
 		if msg.err != nil {
 			m.setStatus(msg.err.Error(), statusError)
 			return m, nil
 		}
-		if msg.exists {
-			m.mode = fileBrowserModeConfirm
-			m.confirm = confirmState{
-				kind:       confirmKindTransfer,
-				side:       msg.side,
-				source:     msg.source,
-				targetPath: msg.targetPath,
-				title:      transferTitle(msg.side),
-				message:    fmt.Sprintf("%s already exists. Overwrite or merge into it?", baseName(msg.side, msg.targetPath)),
-			}
-			return m, nil
+
+		dialog := transferDialog{
+			side:       msg.side,
+			source:     msg.source,
+			targetPath: msg.targetPath,
+			exists:     msg.exists,
+			plan:       msg.plan,
 		}
-		return m.startTransfer(msg.side, msg.source, msg.targetPath)
+		if !dialog.exists && len(dialog.choices()) == 0 {
+			return m.startTransfer(dialog)
+		}
+		m.mode = fileBrowserModeTransferDialog
+		m.dialog = dialog
+		m.setStatus("", statusInfo)
+		return m, nil
 	case transferTickMsg:
 		if m.transfer == nil {
 			return m, nil
 		}
 
 		transfer := m.transfer
-		progress, done, err := m.transfer.snapshot()
+		_, done, err := m.transfer.snapshot()
 		if !done {
 			return m, transferTickCmd()
 		}
@@ -415,22 +451,14 @@ func (m fileBrowserModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus("Transfer canceled", statusInfo)
 			return m, m.reloadBothPanesCmd()
 		}
+		targetSide := transfer.targetSide
 		if err != nil {
 			m.setStatus(err.Error(), statusError)
-			return m, loadPaneCmd(m.ctx, progressSide(progress.Direction), m.pane(progressSide(progress.Direction)).cwd, m.showHidden, m.remote, "")
+			return m, loadPaneCmd(m.ctx, targetSide, m.pane(targetSide).cwd, m.showHidden, m.remote, "")
 		}
 
-		targetSide := transfer.targetSide
-		selectName := transfer.selectName
-		label := "Transfer complete"
-		if progress.Direction == "upload" {
-			label = "Upload complete"
-		}
-		if progress.Direction == "download" {
-			label = "Download complete"
-		}
-		m.setStatus(label, statusSuccess)
-		return m, loadPaneCmd(m.ctx, targetSide, m.pane(targetSide).cwd, m.showHidden, m.remote, selectName)
+		m.setStatus(transferTitle(targetSide)+" complete", statusSuccess)
+		return m, loadPaneCmd(m.ctx, targetSide, m.pane(targetSide).cwd, m.showHidden, m.remote, transfer.selectName)
 	case tea.PasteMsg:
 		if m.mode == fileBrowserModeSearch {
 			return m.updateSearchPaste(msg)
@@ -449,6 +477,10 @@ func (m fileBrowserModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updatePromptMode(keyMsg)
 	case fileBrowserModeConfirm:
 		return m.updateConfirmMode(keyMsg)
+	case fileBrowserModeScan:
+		return m.updateScanMode(keyMsg)
+	case fileBrowserModeTransferDialog:
+		return m.updateTransferDialogMode(keyMsg)
 	case fileBrowserModeTransfer:
 		return m.updateTransferMode(keyMsg)
 	default:
@@ -520,7 +552,6 @@ func (m fileBrowserModel) updateBrowseMode(msg tea.KeyPressMsg) (tea.Model, tea.
 		}
 		m.mode = fileBrowserModeConfirm
 		m.confirm = confirmState{
-			kind:    confirmKindDelete,
 			side:    m.active,
 			source:  entry,
 			title:   "Delete Entry",
@@ -632,17 +663,69 @@ func (m fileBrowserModel) updateConfirmMode(msg tea.KeyPressMsg) (tea.Model, tea
 		confirm := m.confirm
 		m.mode = fileBrowserModeBrowse
 		m.confirm = confirmState{}
-		switch confirm.kind {
-		case confirmKindDelete:
-			return m, deleteEntryCmd(confirm.side, confirm.source.Path, m.remote)
-		case confirmKindTransfer:
-			return m.startTransfer(confirm.side, confirm.source, confirm.targetPath)
-		default:
-			return m, nil
-		}
+		return m, deleteEntryCmd(confirm.side, confirm.source.Path, m.remote)
 	default:
 		return m, nil
 	}
+}
+
+func (m fileBrowserModel) updateScanMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "c", "esc":
+		m.scanCancel()
+		m.scanCancel = nil
+		m.mode = fileBrowserModeBrowse
+		m.setStatus("Canceled", statusInfo)
+		return m, nil
+	case "ctrl+c":
+		m.scanCancel()
+		m.quitting = true
+		return m, tea.Quit
+	default:
+		return m, nil
+	}
+}
+
+func (m fileBrowserModel) updateTransferDialogMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	d := &m.dialog
+	choices := d.choices()
+	switch msg.String() {
+	case "esc", "n":
+		m.mode = fileBrowserModeBrowse
+		m.dialog = transferDialog{}
+		m.setStatus("Canceled", statusInfo)
+		return m, nil
+	case "enter", "y":
+		dialog := m.dialog
+		m.dialog = transferDialog{}
+		return m.startTransfer(dialog)
+	case "up", "k":
+		if d.cursor > 0 {
+			d.cursor--
+		}
+	case "down", "j":
+		if d.cursor < len(choices)-1 {
+			d.cursor++
+		}
+	case "space", "left", "h", "right", "l":
+		if d.cursor >= len(choices) {
+			return m, nil
+		}
+		// Each choice is a bool: false is the left option, true the right one.
+		value := &d.opts.IncludeExcludedDirs
+		if choices[d.cursor] == transferChoiceSymlinks {
+			value = &d.opts.SkipSymlinks
+		}
+		switch msg.String() {
+		case "space":
+			*value = !*value
+		case "left", "h":
+			*value = false
+		default:
+			*value = true
+		}
+	}
+	return m, nil
 }
 
 func (m fileBrowserModel) updateTransferMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -783,32 +866,29 @@ func (m fileBrowserModel) prepareTransfer() (tea.Model, tea.Cmd) {
 	}
 	targetSide := m.inactiveSide()
 	targetPath := joinPath(targetSide, m.pane(targetSide).cwd, source.Name)
-	return m, checkTransferCmd(targetSide, source, targetPath, m.remote)
+
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.scanCancel = cancel
+	m.mode = fileBrowserModeScan
+	m.setStatus("Scanning "+source.Name+"...", statusInfo)
+	return m, scanTransferCmd(ctx, targetSide, source, targetPath, m.remote)
 }
 
-func (m *fileBrowserModel) startTransfer(side browserSide, source filexfer.Entry, targetPath string) (tea.Model, tea.Cmd) {
+func (m *fileBrowserModel) startTransfer(d transferDialog) (tea.Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	transfer := &liveTransfer{
 		cancel:     cancel,
-		targetSide: side,
-		selectName: source.Name,
+		targetSide: d.side,
+		selectName: d.source.Name,
 	}
 	m.transfer = transfer
 	m.mode = fileBrowserModeTransfer
-	m.setStatus("Starting "+strings.ToLower(transferTitle(side))+"...", statusInfo)
+	m.setStatus("Starting "+strings.ToLower(transferTitle(d.side))+"...", statusInfo)
 
-	switch side {
-	case browserSideRemote:
-		go func() {
-			err := m.remote.UploadPathContext(ctx, source.Path, targetPath, transfer.update)
-			transfer.finish(err)
-		}()
-	case browserSideLocal:
-		go func() {
-			err := m.remote.DownloadPathContext(ctx, source.Path, targetPath, transfer.update)
-			transfer.finish(err)
-		}()
-	}
+	remote := m.remote
+	go func() {
+		transfer.finish(remote.Transfer(ctx, d.plan, d.opts, transfer.update))
+	}()
 
 	return *m, transferTickCmd()
 }
@@ -878,26 +958,22 @@ func mkdirEntryCmd(side browserSide, fullPath string, remote FileBrowserRemote) 
 	}
 }
 
-func checkTransferCmd(side browserSide, source filexfer.Entry, targetPath string, remote FileBrowserRemote) tea.Cmd {
+// scanTransferCmd checks whether the target exists and scans the source tree.
+func scanTransferCmd(ctx context.Context, side browserSide, source filexfer.Entry, targetPath string, remote FileBrowserRemote) tea.Cmd {
 	return func() tea.Msg {
-		var (
-			exists bool
-			err    error
-		)
-
+		msg := transferScannedMsg{ctx: ctx, side: side, source: source, targetPath: targetPath}
 		if side == browserSideRemote {
-			exists, err = remote.Exists(targetPath)
+			msg.exists, msg.err = remote.Exists(targetPath)
+			if msg.err == nil {
+				msg.plan, msg.err = remote.PlanUpload(ctx, source.Path, targetPath)
+			}
 		} else {
-			exists, err = filexfer.ExistsLocal(targetPath)
+			msg.exists, msg.err = filexfer.ExistsLocal(targetPath)
+			if msg.err == nil {
+				msg.plan, msg.err = remote.PlanDownload(ctx, source.Path, targetPath)
+			}
 		}
-
-		return transferCheckMsg{
-			side:       side,
-			source:     source,
-			targetPath: targetPath,
-			exists:     exists,
-			err:        err,
-		}
+		return msg
 	}
 }
 
@@ -952,13 +1028,6 @@ func baseName(side browserSide, fullPath string) string {
 		return path.Base(fullPath)
 	}
 	return filepath.Base(fullPath)
-}
-
-func progressSide(direction string) browserSide {
-	if direction == "download" {
-		return browserSideLocal
-	}
-	return browserSideRemote
 }
 
 func (m fileBrowserModel) View() tea.View {
@@ -1103,6 +1172,8 @@ func (m fileBrowserModel) renderFileModal(width int) string {
 		return m.renderPromptModal(width)
 	case fileBrowserModeConfirm:
 		return m.renderConfirmModal(width)
+	case fileBrowserModeTransferDialog:
+		return m.renderTransferDialog(width)
 	case fileBrowserModeTransfer:
 		return m.renderTransferModal(width)
 	default:
@@ -1133,6 +1204,54 @@ func (m fileBrowserModel) renderConfirmModal(width int) string {
 		m.styles.errorText.Render("Press y or enter to continue. Esc cancels."),
 	}
 	return m.styles.panelActive.Width(panelWidth).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+}
+
+func (m fileBrowserModel) renderTransferDialog(width int) string {
+	d := m.dialog
+	rows := []string{m.styles.sectionTitle.Render(transferTitle(d.side) + " " + d.source.Name)}
+	if d.exists {
+		rows = append(rows, m.styles.sectionMeta.Render(baseName(d.side, d.targetPath)+" already exists. Files with the same name will be overwritten."))
+	}
+
+	choices := d.choices()
+	if len(choices) > 0 {
+		rows = append(rows, "")
+	}
+	for i, choice := range choices {
+		var label, first, second string
+		var secondSelected bool
+		switch choice {
+		case transferChoiceExcludedDirs:
+			label = strings.Join(d.plan.ExcludedDirs, ", ")
+			first, second, secondSelected = "skip", "include", d.opts.IncludeExcludedDirs
+		case transferChoiceSymlinks:
+			label = fmt.Sprintf("%d symlinks", d.plan.Symlinks)
+			if d.opts.IncludeExcludedDirs {
+				label = "Symlinks"
+			}
+			first, second, secondSelected = "create links", "skip", d.opts.SkipSymlinks
+		}
+
+		prefix := "  "
+		if i == d.cursor {
+			prefix = m.styles.indicator.Render("▸") + " "
+		}
+		rows = append(rows, prefix+m.styles.value.Render(label)+"  "+m.renderOption(first, !secondSelected)+"  "+m.renderOption(second, secondSelected))
+	}
+
+	hint := "enter start  esc cancel"
+	if len(choices) > 0 {
+		hint = "↑/↓ move  ←/→ choose  " + hint
+	}
+	rows = append(rows, "", m.styles.muted.Render(hint))
+	return m.styles.panelActive.Width(min(width, 72)).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+}
+
+func (m fileBrowserModel) renderOption(label string, selected bool) string {
+	if selected {
+		return m.styles.aliasActive.Render("(•) " + label)
+	}
+	return m.styles.muted.Render("( ) " + label)
 }
 
 func (m fileBrowserModel) renderTransferModal(width int) string {
@@ -1189,6 +1308,13 @@ func (m fileBrowserModel) fileFooterHints() []footerHint {
 		return []footerHint{{"type", "edit"}, {"enter", "save"}, {"esc", "cancel"}}
 	case fileBrowserModeConfirm:
 		return []footerHint{{"enter/y", "confirm"}, {"esc", "cancel"}}
+	case fileBrowserModeScan:
+		return []footerHint{{"c", "cancel"}, {"ctrl+c", "quit"}}
+	case fileBrowserModeTransferDialog:
+		if len(m.dialog.choices()) == 0 {
+			return []footerHint{{"enter/y", "start"}, {"esc", "cancel"}}
+		}
+		return []footerHint{{"↑/↓", "move"}, {"←/→", "choose"}, {"enter", "start"}, {"esc", "cancel"}}
 	case fileBrowserModeTransfer:
 		return []footerHint{{"c", "cancel"}, {"ctrl+c", "quit"}}
 	default:

@@ -91,7 +91,33 @@ func (f *RemoteFS) Getwd() (string, error) {
 	return wd, nil
 }
 
+// ReadDir lists a directory for browsing. Symlinks to directories are marked
+// as directories so they can be opened.
 func (f *RemoteFS) ReadDir(ctx context.Context, dirPath string, showHidden bool) ([]Entry, error) {
+	all, err := f.listDir(ctx, dirPath)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make([]Entry, 0, len(all))
+	for _, entry := range all {
+		if !showHidden && entry.IsHidden {
+			continue
+		}
+		if entry.Mode&os.ModeSymlink != 0 {
+			if info, err := f.client.Stat(entry.Path); err == nil {
+				entry.IsDir = info.IsDir()
+			}
+		}
+		entries = append(entries, entry)
+	}
+
+	SortEntries(entries)
+	return entries, nil
+}
+
+// listDir lists a directory without following symlinks.
+func (f *RemoteFS) listDir(ctx context.Context, dirPath string) ([]Entry, error) {
 	items, err := f.client.ReadDirContext(ctx, dirPath)
 	if err != nil {
 		return nil, fmt.Errorf("read remote directory %q: %w", dirPath, err)
@@ -99,14 +125,8 @@ func (f *RemoteFS) ReadDir(ctx context.Context, dirPath string, showHidden bool)
 
 	entries := make([]Entry, 0, len(items))
 	for _, item := range items {
-		entry := EntryFromFileInfo(path.Join(dirPath, item.Name()), item)
-		if !showHidden && entry.IsHidden {
-			continue
-		}
-		entries = append(entries, entry)
+		entries = append(entries, EntryFromFileInfo(path.Join(dirPath, item.Name()), item))
 	}
-
-	SortEntries(entries)
 	return entries, nil
 }
 
@@ -167,7 +187,16 @@ func (f *RemoteFS) replaceFile(oldPath, newPath string) error {
 }
 
 func (f *RemoteFS) Remove(fullPath string) error {
-	if err := f.client.RemoveAll(fullPath); err != nil {
+	// RemoveAll follows a top-level symlink and would empty the link target.
+	info, err := f.client.Lstat(fullPath)
+	if err == nil {
+		if info.IsDir() {
+			err = f.client.RemoveAll(fullPath)
+		} else {
+			err = f.client.Remove(fullPath)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("remove remote path %q: %w", fullPath, err)
 	}
 	return nil
