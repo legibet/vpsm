@@ -1060,9 +1060,9 @@ func (m fileBrowserModel) View() tea.View {
 }
 
 func (m fileBrowserModel) renderFileBody(width, height int) string {
-	leftWidth, rightWidth := m.fileBodyWidths(width)
+	leftWidth := width / 2
 	left := m.renderFilePane(m.localPane, leftWidth, height)
-	right := m.renderFilePane(m.remotePane, rightWidth, height)
+	right := m.renderFilePane(m.remotePane, width-leftWidth, height)
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, right)
 }
 
@@ -1362,12 +1362,6 @@ func (m fileBrowserModel) availableFileBodyHeight(parts ...string) int {
 
 	height := max(m.height-used, 8)
 	return height
-}
-
-func (m fileBrowserModel) fileBodyWidths(width int) (int, int) {
-	left := width / 2
-	right := width - left
-	return left, right
 }
 
 func (m fileBrowserModel) entriesViewportHeight() int {
