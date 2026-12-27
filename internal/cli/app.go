@@ -211,7 +211,7 @@ func (a App) runTUI() error {
 			if current.Managed {
 				return a.hosts.UpdateManagedHost(a.ctx, updateInput)
 			}
-			return a.hosts.UpdateSystemHostOverlay(a.ctx, current, updateInput)
+			return a.hosts.UpdateSystemHostOverlay(updateInput)
 		},
 		DeleteHost: func(alias string) error {
 			current, err := a.inventory.Get(a.ctx, alias)
@@ -222,7 +222,7 @@ func (a App) runTUI() error {
 				return a.hosts.DeleteManagedHost(a.ctx, alias)
 			}
 			if current.HasOverride {
-				return a.hosts.DeleteOverlay(a.ctx, alias)
+				return a.hosts.DeleteOverlay(alias)
 			}
 			return errors.New("system host — edit your SSH config directly to remove")
 		},
@@ -362,7 +362,7 @@ func (a App) runSet(alias string, args []string) error {
 		if plan.localForwardSet || plan.remoteForwardSet {
 			return errors.New("cannot override LocalForward/RemoteForward for system hosts via overlay (SSH accumulates these directives)")
 		}
-		if err := a.hosts.UpdateSystemHostOverlay(a.ctx, current, plan.input); err != nil {
+		if err := a.hosts.UpdateSystemHostOverlay(plan.input); err != nil {
 			return err
 		}
 	}
@@ -449,7 +449,7 @@ func (a App) runDelete(alias string) error {
 		}
 		fmt.Printf("Deleted %s\n", alias)
 	case host.HasOverride:
-		if err := a.hosts.DeleteOverlay(a.ctx, alias); err != nil {
+		if err := a.hosts.DeleteOverlay(alias); err != nil {
 			return err
 		}
 		fmt.Printf("Removed override for %s (reverted to system config)\n", alias)

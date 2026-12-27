@@ -29,10 +29,6 @@ func SetPassword(alias, password string) error {
 	return passwordCred.set(alias, password)
 }
 
-func GetPassword(alias string) (string, error) {
-	return passwordCred.get(alias)
-}
-
 func DeletePassword(alias string) error {
 	return passwordCred.delete(alias)
 }

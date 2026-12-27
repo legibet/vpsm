@@ -209,7 +209,7 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 	}
 
 	items := make([]transferItem, 0, len(plan.items))
-	state := &transferState{progress: TransferProgress{Direction: direction}, emit: progress}
+	state := &transferState{emit: progress}
 	for _, item := range plan.items {
 		if item.kind == itemSymlink && opts.SkipSymlinks {
 			continue
@@ -229,8 +229,6 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 
 		if item.kind == itemFile {
 			state.progress.CurrentPath = item.src
-			state.progress.CurrentBytes = 0
-			state.progress.CurrentTotal = item.size
 			state.emitProgress()
 		}
 
@@ -243,15 +241,11 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 
 		if item.kind == itemFile {
 			state.progress.ItemsDone++
-			state.progress.CurrentBytes = item.size
 			state.emitProgress()
 		}
 	}
 
-	state.progress.Completed = true
 	state.progress.CurrentPath = ""
-	state.progress.CurrentBytes = 0
-	state.progress.CurrentTotal = 0
 	state.emitProgress()
 	return nil
 }
@@ -311,7 +305,7 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 		return baseErr
 	}
 
-	if err := copyWithProgress(ctx, source, target, item.size, item.src, state); err != nil {
+	if err := copyWithProgress(ctx, source, target, item.src, state); err != nil {
 		_ = target.Close()
 		return cleanupTemp(err)
 	}
@@ -357,7 +351,7 @@ func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem
 		return baseErr
 	}
 
-	if err := copyWithProgress(ctx, source, target, item.size, item.src, state); err != nil {
+	if err := copyWithProgress(ctx, source, target, item.src, state); err != nil {
 		_ = target.Close()
 		return cleanupTemp(err)
 	}
@@ -379,7 +373,7 @@ type transferState struct {
 	emit     func(TransferProgress)
 }
 
-func copyWithProgress(ctx context.Context, source io.Reader, target io.Writer, size int64, currentPath string, state *transferState) error {
+func copyWithProgress(ctx context.Context, source io.Reader, target io.Writer, currentPath string, state *transferState) error {
 	buffer := make([]byte, 128*1024)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -398,8 +392,6 @@ func copyWithProgress(ctx context.Context, source io.Reader, target io.Writer, s
 
 			state.progress.CurrentPath = currentPath
 			state.progress.BytesDone += int64(written)
-			state.progress.CurrentBytes += int64(written)
-			state.progress.CurrentTotal = size
 			state.emitProgress()
 		}
 

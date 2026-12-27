@@ -455,7 +455,6 @@ func TestDeleteManagedHostRestoresStateWhenDeleteMetadataFails(t *testing.T) {
 func TestUpdateSystemHostOverlayPreservesExistingOverrideOnSecretOnlyUpdate(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
 	managed := newFakeManagedHostStore()
 	managed.hosts["prod-1"] = sshconfig.ImportedHost{
 		Alias:   "prod-1",
@@ -477,13 +476,7 @@ func TestUpdateSystemHostOverlayPreservesExistingOverrideOnSecretOnlyUpdate(t *t
 		metadata:     newFakeMetadataStore(),
 	}
 
-	err := svc.UpdateSystemHostOverlay(ctx, model.Host{
-		Alias:       "prod-1",
-		HostName:    "203.0.113.10",
-		User:        "ubuntu",
-		Port:        22,
-		HasOverride: true,
-	}, UpdateManagedHostInput{
+	err := svc.UpdateSystemHostOverlay(UpdateManagedHostInput{
 		Alias:    "prod-1",
 		HostName: "203.0.113.10",
 		User:     "ubuntu",
@@ -516,7 +509,6 @@ func TestUpdateSystemHostOverlayPreservesExistingOverrideOnSecretOnlyUpdate(t *t
 func TestUpdateSystemHostOverlayRestoresOverlayWhenSecretWriteFails(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
 	managed := newFakeManagedHostStore()
 	managed.hosts["prod-1"] = sshconfig.ImportedHost{
 		Alias:        "prod-1",
@@ -542,14 +534,7 @@ func TestUpdateSystemHostOverlayRestoresOverlayWhenSecretWriteFails(t *testing.T
 		metadata:     newFakeMetadataStore(),
 	}
 
-	err := svc.UpdateSystemHostOverlay(ctx, model.Host{
-		Alias:        "prod-1",
-		HostName:     "203.0.113.10",
-		User:         "ubuntu",
-		Port:         22,
-		IdentityFile: "~/.ssh/id_prod",
-		HasOverride:  true,
-	}, UpdateManagedHostInput{
+	err := svc.UpdateSystemHostOverlay(UpdateManagedHostInput{
 		Alias:        "prod-1",
 		HostName:     "203.0.113.10",
 		User:         "ubuntu",
@@ -584,7 +569,6 @@ func TestUpdateSystemHostOverlayRestoresOverlayWhenSecretWriteFails(t *testing.T
 func TestUpdateSystemHostOverlayPassphraseFailurePreservesUntouchedPassword(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
 	managed := newFakeManagedHostStore()
 	managed.hosts["prod-1"] = sshconfig.ImportedHost{
 		Alias:        "prod-1",
@@ -611,14 +595,7 @@ func TestUpdateSystemHostOverlayPassphraseFailurePreservesUntouchedPassword(t *t
 		metadata:     newFakeMetadataStore(),
 	}
 
-	err := svc.UpdateSystemHostOverlay(ctx, model.Host{
-		Alias:        "prod-1",
-		HostName:     "203.0.113.10",
-		User:         "ubuntu",
-		Port:         22,
-		IdentityFile: "~/.ssh/id_prod",
-		HasOverride:  true,
-	}, UpdateManagedHostInput{
+	err := svc.UpdateSystemHostOverlay(UpdateManagedHostInput{
 		Alias:        "prod-1",
 		HostName:     "203.0.113.10",
 		User:         "deploy",

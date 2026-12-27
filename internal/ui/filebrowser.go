@@ -1365,9 +1365,6 @@ func (m fileBrowserModel) availableFileBodyHeight(parts ...string) int {
 }
 
 func (m fileBrowserModel) fileBodyWidths(width int) (int, int) {
-	if width < 70 {
-		return width / 2, width - width/2
-	}
 	left := width / 2
 	right := width - left
 	return left, right
