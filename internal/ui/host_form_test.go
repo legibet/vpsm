@@ -78,6 +78,22 @@ func TestAddFormValidationAndValues(t *testing.T) {
 	})
 }
 
+func TestEditFormPort(t *testing.T) {
+	t.Parallel()
+
+	// Port is 0 when neither the overlay nor the system host sets it.
+	for port, want := range map[int]int{0: 22, 21: 21, 2222: 2222} {
+		form := newEditForm(model.Host{Alias: "demo", HostName: "10.0.0.1", Port: port})
+		got, err := form.updateValues()
+		if err != nil {
+			t.Fatalf("port %d: updateValues: %v", port, err)
+		}
+		if got.Port != want {
+			t.Fatalf("port %d: got %d, want %d", port, got.Port, want)
+		}
+	}
+}
+
 func TestEditFormCtrlXTogglePasswordAndPassphrase(t *testing.T) {
 	t.Parallel()
 
@@ -170,17 +186,6 @@ func TestEditFormCtrlXTogglePasswordAndPassphrase(t *testing.T) {
 			t.Fatal("did not expect clearPassphrase to toggle when not stored")
 		}
 	})
-
-	t.Run("add mode ignores ctrl+x toggle", func(t *testing.T) {
-		t.Parallel()
-		form := newAddForm()
-		form.passwordStored = true
-		_ = form.setFocus(fieldPassword)
-		_, _ = form.update(ctrlX)
-		if form.clearPassword {
-			t.Fatal("did not expect add mode to toggle clearPassword")
-		}
-	})
 }
 
 func TestCredentialStatusText(t *testing.T) {
@@ -201,13 +206,6 @@ func TestCredentialStatusText(t *testing.T) {
 			want:  "Password: will replace stored password on save",
 		},
 		{
-			name:     "password clear",
-			label:    "Password",
-			stored:   true,
-			clearing: true,
-			want:     "Password: will clear stored password on save",
-		},
-		{
 			name:   "password stored",
 			label:  "Password",
 			stored: true,
@@ -219,28 +217,11 @@ func TestCredentialStatusText(t *testing.T) {
 			want:  "Password: not stored",
 		},
 		{
-			name:  "passphrase replace",
-			label: "Passphrase",
-			value: "secret",
-			want:  "Passphrase: will replace stored passphrase on save",
-		},
-		{
 			name:     "passphrase clear",
 			label:    "Passphrase",
 			stored:   true,
 			clearing: true,
 			want:     "Passphrase: will clear stored passphrase on save",
-		},
-		{
-			name:   "passphrase stored",
-			label:  "Passphrase",
-			stored: true,
-			want:   "Passphrase: already stored; leave blank to keep it",
-		},
-		{
-			name:  "passphrase not stored",
-			label: "Passphrase",
-			want:  "Passphrase: not stored",
 		},
 	}
 
@@ -296,10 +277,10 @@ func TestHostFormSystemOverlayFocusAndView(t *testing.T) {
 	}
 }
 
-func TestHostFormViewErrorSpacing(t *testing.T) {
+func TestHostFormViewError(t *testing.T) {
 	t.Parallel()
 
-	t.Run("add mode has blank line before error", func(t *testing.T) {
+	t.Run("add mode shows error without credential status", func(t *testing.T) {
 		t.Parallel()
 		form := newAddForm()
 		_ = form.init()

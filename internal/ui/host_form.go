@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -159,7 +160,7 @@ func newEditForm(host model.Host) hostForm {
 	inputs[fieldDisplayName].SetValue(host.DisplayName)
 	inputs[fieldHostName].SetValue(host.HostName)
 	inputs[fieldUser].SetValue(host.User)
-	inputs[fieldPort].SetValue(strconv.Itoa(max(host.Port, 22)))
+	inputs[fieldPort].SetValue(strconv.Itoa(cmp.Or(host.Port, 22)))
 	inputs[fieldProxyJump].SetValue(host.ProxyJump)
 	inputs[fieldProxyCommand].SetValue(host.ProxyCommand)
 	inputs[fieldForwardAgent].SetValue(host.ForwardAgent)
@@ -265,9 +266,6 @@ func (f *hostForm) update(msg tea.Msg) (tea.Cmd, hostFormAction) {
 		case "ctrl+s":
 			return nil, hostFormSave
 		case "ctrl+x":
-			if !f.editMode {
-				break
-			}
 			if f.focusIndex == fieldPassphrase {
 				toggleCredentialClear(f.passphraseStored, &f.clearPassphrase, &f.inputs[fieldPassphrase])
 			} else {
@@ -281,13 +279,11 @@ func (f *hostForm) update(msg tea.Msg) (tea.Cmd, hostFormAction) {
 
 	var cmd tea.Cmd
 	f.inputs[f.focusIndex], cmd = f.inputs[f.focusIndex].Update(msg)
-	if f.editMode {
-		if strings.TrimSpace(f.inputs[fieldPassword].Value()) != "" {
-			f.clearPassword = false
-		}
-		if strings.TrimSpace(f.inputs[fieldPassphrase].Value()) != "" {
-			f.clearPassphrase = false
-		}
+	if strings.TrimSpace(f.inputs[fieldPassword].Value()) != "" {
+		f.clearPassword = false
+	}
+	if strings.TrimSpace(f.inputs[fieldPassphrase].Value()) != "" {
+		f.clearPassphrase = false
 	}
 	return cmd, hostFormNone
 }
