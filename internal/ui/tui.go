@@ -81,8 +81,7 @@ type tuiModel struct {
 	status         string
 	statusType     statusKind
 	mode           uiMode
-	addForm        addForm
-	editForm       editForm
+	hostForm       hostForm
 	deleteAlias    string
 	keySetupAlias  string
 	keySetupPlan   sshutil.KeySetupPlan
@@ -135,21 +134,14 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		if m.mode == modeAdd {
-			m.addForm.setWidth(m.formWidth())
-		}
-		if m.mode == modeEdit {
-			m.editForm.setWidth(m.formWidth())
+		if m.mode == modeAdd || m.mode == modeEdit {
+			m.hostForm.setWidth(m.formWidth())
 		}
 		return m, nil
 	case hostsLoadedMsg:
 		if msg.err != nil {
-			if m.mode == modeAdd {
-				m.addForm.errorText = msg.err.Error()
-				return m, nil
-			}
-			if m.mode == modeEdit {
-				m.editForm.errorText = msg.err.Error()
+			if m.mode == modeAdd || m.mode == modeEdit {
+				m.hostForm.errorText = msg.err.Error()
 				return m, nil
 			}
 			m.setStatus(msg.err.Error(), statusError)
@@ -166,8 +158,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setStatus(msg.status, statusSuccess)
 		m.mode = modeBrowse
-		m.addForm = addForm{}
-		m.editForm = editForm{}
+		m.hostForm = hostForm{}
 		m.deleteAlias = ""
 		m.keySetupAlias = ""
 		m.keySetupPlan = sshutil.KeySetupPlan{}
@@ -251,19 +242,19 @@ func (m tuiModel) updateBrowseMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "n":
 		m.mode = modeAdd
-		m.addForm = newAddForm()
-		m.addForm.setWidth(m.formWidth())
+		m.hostForm = newAddForm()
+		m.hostForm.setWidth(m.formWidth())
 		m.setStatus("", statusInfo)
-		return m, m.addForm.init()
+		return m, m.hostForm.init()
 	case "e":
 		if len(m.filtered) == 0 || m.updateHost == nil {
 			return m, nil
 		}
 		m.mode = modeEdit
-		m.editForm = newEditForm(m.filtered[m.cursor])
-		m.editForm.setWidth(m.formWidth())
+		m.hostForm = newEditForm(m.filtered[m.cursor])
+		m.hostForm.setWidth(m.formWidth())
 		m.setStatus("", statusInfo)
-		return m, m.editForm.init()
+		return m, m.hostForm.init()
 	case "d":
 		if len(m.filtered) == 0 || m.deleteHost == nil {
 			return m, nil
@@ -380,20 +371,20 @@ func (m tuiModel) updateSearch(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m tuiModel) updateAddMode(msg tea.Msg) (tea.Model, tea.Cmd) {
-	cmd, action := m.addForm.update(msg)
+	cmd, action := m.hostForm.update(msg)
 	switch action {
-	case addFormCancel:
+	case hostFormCancel:
 		m.mode = modeBrowse
-		m.addForm = addForm{}
+		m.hostForm = hostForm{}
 		m.setStatus("Add canceled", statusInfo)
 		return m, nil
-	case addFormSave:
-		input, err := m.addForm.values()
+	case hostFormSave:
+		input, err := m.hostForm.createValues()
 		if err != nil {
-			m.addForm.errorText = err.Error()
+			m.hostForm.errorText = err.Error()
 			return m, nil
 		}
-		m.addForm.errorText = ""
+		m.hostForm.errorText = ""
 		return m, createHostCmd(input, m.createHost, m.refreshHosts)
 	default:
 		return m, cmd
@@ -401,20 +392,20 @@ func (m tuiModel) updateAddMode(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m tuiModel) updateEditMode(msg tea.Msg) (tea.Model, tea.Cmd) {
-	cmd, action := m.editForm.update(msg)
+	cmd, action := m.hostForm.update(msg)
 	switch action {
-	case editFormCancel:
+	case hostFormCancel:
 		m.mode = modeBrowse
-		m.editForm = editForm{}
+		m.hostForm = hostForm{}
 		m.setStatus("Edit canceled", statusInfo)
 		return m, nil
-	case editFormSave:
-		input, err := m.editForm.values()
+	case hostFormSave:
+		input, err := m.hostForm.updateValues()
 		if err != nil {
-			m.editForm.errorText = err.Error()
+			m.hostForm.errorText = err.Error()
 			return m, nil
 		}
-		m.editForm.errorText = ""
+		m.hostForm.errorText = ""
 		return m, updateHostCmd(input, m.updateHost, m.refreshHosts)
 	default:
 		return m, cmd
@@ -588,10 +579,8 @@ func (m tuiModel) View() tea.View {
 		listPanel := m.renderListPanel(leftWidth, bodyHeight)
 		var sidePanel string
 		switch m.mode {
-		case modeAdd:
-			sidePanel = m.addForm.view(m.styles, rightWidth, bodyHeight)
-		case modeEdit:
-			sidePanel = m.editForm.view(m.styles, rightWidth, bodyHeight)
+		case modeAdd, modeEdit:
+			sidePanel = m.hostForm.view(m.styles, rightWidth, bodyHeight)
 		case modeDeleteConfirm:
 			sidePanel = m.renderDeleteConfirmPanel(rightWidth, bodyHeight)
 		case modeKeySetupConfirm:
@@ -915,10 +904,8 @@ func (m tuiModel) listRowsPerPage() int {
 
 func (m tuiModel) renderCompactBody(width, height int) string {
 	switch m.mode {
-	case modeAdd:
-		return m.addForm.view(m.styles, width, height)
-	case modeEdit:
-		return m.editForm.view(m.styles, width, height)
+	case modeAdd, modeEdit:
+		return m.hostForm.view(m.styles, width, height)
 	case modeDeleteConfirm:
 		return m.renderDeleteConfirmPanel(width, height)
 	case modeKeySetupConfirm:

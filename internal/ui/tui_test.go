@@ -17,13 +17,13 @@ func TestUpdateForwardsPasteToAddForm(t *testing.T) {
 	t.Parallel()
 
 	m := tuiModel{
-		mode:    modeAdd,
-		addForm: newAddForm(),
+		mode:     modeAdd,
+		hostForm: newAddForm(),
 	}
-	_ = m.addForm.setFocus(fieldIdentityFile)
+	_ = m.hostForm.setFocus(fieldIdentityFile)
 
 	updated, _ := m.Update(tea.PasteMsg{Content: "/tmp/id_ed25519"})
-	got := updated.(tuiModel).addForm.inputs[fieldIdentityFile].Value()
+	got := updated.(tuiModel).hostForm.inputs[fieldIdentityFile].Value()
 	if got != "/tmp/id_ed25519" {
 		t.Fatalf("expected pasted identity file, got %q", got)
 	}
@@ -34,12 +34,12 @@ func TestUpdateForwardsPasteToEditForm(t *testing.T) {
 
 	m := tuiModel{
 		mode:     modeEdit,
-		editForm: newEditForm(model.Host{Alias: "demo", Port: 22}),
+		hostForm: newEditForm(model.Host{Alias: "demo", Port: 22}),
 	}
-	_ = m.editForm.setFocus(editFieldPassword)
+	_ = m.hostForm.setFocus(fieldPassword)
 
 	updated, _ := m.Update(tea.PasteMsg{Content: "secret-pass"})
-	got := updated.(tuiModel).editForm.inputs[editFieldPassword].Value()
+	got := updated.(tuiModel).hostForm.inputs[fieldPassword].Value()
 	if got != "secret-pass" {
 		t.Fatalf("expected pasted password, got %q", got)
 	}
@@ -55,11 +55,11 @@ func TestEditFormRoundTripsProxyCommand(t *testing.T) {
 		ProxyCommand: "ssh -W %h:%p bastion",
 	})
 
-	if got := form.inputs[editFieldProxyCommand].Value(); got != "ssh -W %h:%p bastion" {
+	if got := form.inputs[fieldProxyCommand].Value(); got != "ssh -W %h:%p bastion" {
 		t.Fatalf("expected ProxyCommand input to be prefilled, got %q", got)
 	}
 
-	values, err := form.values()
+	values, err := form.updateValues()
 	if err != nil {
 		t.Fatalf("form values: %v", err)
 	}
@@ -669,13 +669,13 @@ func TestEditFormSystemHostValuesEnforcesConstraints(t *testing.T) {
 	}
 	form := newEditForm(systemHost)
 
-	// Simulate user editing: even though the input has values, values()
+	// Simulate user editing: even though the input has values, updateValues()
 	// should enforce constraints for non-managed hosts.
-	form.inputs[editFieldAlias].SetValue("new-alias")
-	form.inputs[editFieldLocalForward].SetValue("9090:localhost:9090")
-	form.inputs[editFieldRemoteForward].SetValue("3000:localhost:3000")
+	form.inputs[fieldAlias].SetValue("new-alias")
+	form.inputs[fieldLocalForward].SetValue("9090:localhost:9090")
+	form.inputs[fieldRemoteForward].SetValue("3000:localhost:3000")
 
-	values, err := form.values()
+	values, err := form.updateValues()
 	if err != nil {
 		t.Fatalf("form values: %v", err)
 	}

@@ -1,0 +1,344 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"vpsm/internal/model"
+)
+
+func TestAddFormValidationAndValues(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing alias", func(t *testing.T) {
+		t.Parallel()
+		form := newAddForm()
+		form.inputs[fieldHostName].SetValue("203.0.113.10")
+		if _, err := form.createValues(); err == nil || err.Error() != "alias is required" {
+			t.Fatalf("expected 'alias is required', got %v", err)
+		}
+	})
+
+	t.Run("missing host", func(t *testing.T) {
+		t.Parallel()
+		form := newAddForm()
+		form.inputs[fieldAlias].SetValue("web-01")
+		if _, err := form.createValues(); err == nil || err.Error() != "host is required" {
+			t.Fatalf("expected 'host is required', got %v", err)
+		}
+	})
+
+	t.Run("invalid port", func(t *testing.T) {
+		t.Parallel()
+		for _, port := range []string{"0", "-22", "abc"} {
+			form := newAddForm()
+			form.inputs[fieldAlias].SetValue("web-01")
+			form.inputs[fieldHostName].SetValue("203.0.113.10")
+			form.inputs[fieldPort].SetValue(port)
+			if _, err := form.createValues(); err == nil || err.Error() != "port must be a positive number" {
+				t.Fatalf("port %q: expected 'port must be a positive number', got %v", port, err)
+			}
+		}
+	})
+
+	t.Run("blank port defaults to 22 and preserves raw credentials", func(t *testing.T) {
+		t.Parallel()
+		form := newAddForm()
+		form.inputs[fieldAlias].SetValue("  web-01  ")
+		form.inputs[fieldDisplayName].SetValue("  Web Primary  ")
+		form.inputs[fieldHostName].SetValue("  203.0.113.10  ")
+		form.inputs[fieldUser].SetValue("  deploy  ")
+		form.inputs[fieldPort].SetValue("")
+		form.inputs[fieldIdentityFile].SetValue("  ~/.ssh/id_ed25519  ")
+		form.inputs[fieldPassword].SetValue("  pw with spaces  ")
+		form.inputs[fieldPassphrase].SetValue("  pp with spaces  ")
+
+		got, err := form.createValues()
+		if err != nil {
+			t.Fatalf("createValues: %v", err)
+		}
+		if got.Alias != "web-01" || got.DisplayName != "Web Primary" || got.HostName != "203.0.113.10" || got.User != "deploy" {
+			t.Fatalf("unexpected trimmed basic fields: %+v", got)
+		}
+		if got.Port != 22 {
+			t.Fatalf("expected default port 22, got %d", got.Port)
+		}
+		if got.IdentityFile != "~/.ssh/id_ed25519" {
+			t.Fatalf("expected trimmed identity file, got %q", got.IdentityFile)
+		}
+		if got.Password != "  pw with spaces  " {
+			t.Fatalf("expected untrimmed password, got %q", got.Password)
+		}
+		if got.Passphrase != "  pp with spaces  " {
+			t.Fatalf("expected untrimmed passphrase, got %q", got.Passphrase)
+		}
+	})
+}
+
+func TestEditFormCtrlXTogglePasswordAndPassphrase(t *testing.T) {
+	t.Parallel()
+
+	ctrlX := tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl}
+
+	t.Run("password toggle when stored", func(t *testing.T) {
+		t.Parallel()
+		form := newEditForm(model.Host{
+			Alias:          "demo",
+			HostName:       "10.0.0.1",
+			Managed:        true,
+			PasswordStored: true,
+		})
+		_ = form.setFocus(fieldPassword)
+		form.inputs[fieldPassword].SetValue("typed-pw")
+
+		_, action := form.update(ctrlX)
+		if action != hostFormNone {
+			t.Fatalf("expected hostFormNone, got %v", action)
+		}
+		if !form.clearPassword {
+			t.Fatal("expected clearPassword to be true after ctrl+x")
+		}
+		if form.inputs[fieldPassword].Value() != "" {
+			t.Fatalf("expected password input to be cleared, got %q", form.inputs[fieldPassword].Value())
+		}
+
+		// Second ctrl+x toggles it back off.
+		_, _ = form.update(ctrlX)
+		if form.clearPassword {
+			t.Fatal("expected clearPassword to be false after second ctrl+x")
+		}
+
+		// Typing resets clearPassword to false.
+		_, _ = form.update(ctrlX)
+		if !form.clearPassword {
+			t.Fatal("expected clearPassword to be true before typing")
+		}
+		_, _ = form.update(tea.PasteMsg{Content: "new-pw"})
+		if form.clearPassword {
+			t.Fatal("expected clearPassword to reset when typing new password")
+		}
+	})
+
+	t.Run("passphrase toggle when focused on passphrase", func(t *testing.T) {
+		t.Parallel()
+		form := newEditForm(model.Host{
+			Alias:            "demo",
+			HostName:         "10.0.0.1",
+			Managed:          true,
+			PasswordStored:   true,
+			PassphraseStored: true,
+		})
+		_ = form.setFocus(fieldPassphrase)
+		form.inputs[fieldPassphrase].SetValue("typed-pp")
+
+		_, _ = form.update(ctrlX)
+		if !form.clearPassphrase {
+			t.Fatal("expected clearPassphrase to be true after ctrl+x on passphrase field")
+		}
+		if form.clearPassword {
+			t.Fatal("did not expect clearPassword to toggle when focused on passphrase")
+		}
+		if form.inputs[fieldPassphrase].Value() != "" {
+			t.Fatalf("expected passphrase input to be cleared, got %q", form.inputs[fieldPassphrase].Value())
+		}
+
+		_, _ = form.update(tea.PasteMsg{Content: "new-pp"})
+		if form.clearPassphrase {
+			t.Fatal("expected clearPassphrase to reset when typing new passphrase")
+		}
+	})
+
+	t.Run("no-op when credential not stored", func(t *testing.T) {
+		t.Parallel()
+		form := newEditForm(model.Host{
+			Alias:    "demo",
+			HostName: "10.0.0.1",
+			Managed:  true,
+		})
+		_ = form.setFocus(fieldPassword)
+		_, _ = form.update(ctrlX)
+		if form.clearPassword {
+			t.Fatal("did not expect clearPassword to toggle when not stored")
+		}
+
+		_ = form.setFocus(fieldPassphrase)
+		_, _ = form.update(ctrlX)
+		if form.clearPassphrase {
+			t.Fatal("did not expect clearPassphrase to toggle when not stored")
+		}
+	})
+
+	t.Run("add mode ignores ctrl+x toggle", func(t *testing.T) {
+		t.Parallel()
+		form := newAddForm()
+		form.passwordStored = true
+		_ = form.setFocus(fieldPassword)
+		_, _ = form.update(ctrlX)
+		if form.clearPassword {
+			t.Fatal("did not expect add mode to toggle clearPassword")
+		}
+	})
+}
+
+func TestCredentialStatusText(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		label    string
+		value    string
+		stored   bool
+		clearing bool
+		want     string
+	}{
+		{
+			name:  "password replace",
+			label: "Password",
+			value: "secret",
+			want:  "Password: will replace stored password on save",
+		},
+		{
+			name:     "password clear",
+			label:    "Password",
+			stored:   true,
+			clearing: true,
+			want:     "Password: will clear stored password on save",
+		},
+		{
+			name:   "password stored",
+			label:  "Password",
+			stored: true,
+			want:   "Password: already stored; leave blank to keep it",
+		},
+		{
+			name:  "password not stored",
+			label: "Password",
+			want:  "Password: not stored",
+		},
+		{
+			name:  "passphrase replace",
+			label: "Passphrase",
+			value: "secret",
+			want:  "Passphrase: will replace stored passphrase on save",
+		},
+		{
+			name:     "passphrase clear",
+			label:    "Passphrase",
+			stored:   true,
+			clearing: true,
+			want:     "Passphrase: will clear stored passphrase on save",
+		},
+		{
+			name:   "passphrase stored",
+			label:  "Passphrase",
+			stored: true,
+			want:   "Passphrase: already stored; leave blank to keep it",
+		},
+		{
+			name:  "passphrase not stored",
+			label: "Passphrase",
+			want:  "Passphrase: not stored",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := credentialStatusText(tc.label, tc.value, tc.stored, tc.clearing)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHostFormSystemOverlayFocusAndView(t *testing.T) {
+	t.Parallel()
+
+	systemHost := model.Host{
+		Alias:        "prod-box",
+		HostName:     "10.0.0.1",
+		User:         "root",
+		Port:         22,
+		Managed:      false,
+		LocalForward: []string{"8080:localhost:80"},
+	}
+	form := newEditForm(systemHost)
+	_ = form.init()
+
+	if form.focusIndex != fieldDisplayName {
+		t.Fatalf("expected initial focus on fieldDisplayName for system host, got %d", form.focusIndex)
+	}
+	for _, ro := range []int{fieldAlias, fieldLocalForward, fieldRemoteForward} {
+		if form.isEditable(ro) {
+			t.Fatalf("expected field %d to be read-only for system host", ro)
+		}
+	}
+
+	rendered := ansi.Strip(form.view(newStyles(), 70, 50))
+	if !strings.Contains(rendered, "Edit Server") || !strings.Contains(rendered, "Editing: prod-box") {
+		t.Fatalf("expected edit header in view, got %q", rendered)
+	}
+	if !strings.Contains(rendered, "prod-box (read-only)") {
+		t.Fatalf("expected read-only alias in view, got %q", rendered)
+	}
+	if !strings.Contains(rendered, "8080:localhost:80 (read-only)") {
+		t.Fatalf("expected read-only LocalForward in view, got %q", rendered)
+	}
+	if !strings.Contains(rendered, "- (read-only)") {
+		t.Fatalf("expected read-only placeholder for empty RemoteFwd in view, got %q", rendered)
+	}
+	if !strings.Contains(rendered, "Password: not stored") || !strings.Contains(rendered, "Passphrase: not stored") {
+		t.Fatalf("expected credential status lines in edit view, got %q", rendered)
+	}
+}
+
+func TestHostFormViewErrorSpacing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("add mode has blank line before error", func(t *testing.T) {
+		t.Parallel()
+		form := newAddForm()
+		_ = form.init()
+		form.errorText = "alias is required"
+
+		rendered := ansi.Strip(form.view(newStyles(), 70, 50))
+		if !strings.Contains(rendered, "New Server") {
+			t.Fatalf("expected 'New Server' header, got %q", rendered)
+		}
+		if strings.Contains(rendered, "Password: not stored") {
+			t.Fatalf("did not expect credential status in add view, got %q", rendered)
+		}
+		if !strings.Contains(rendered, "alias is required") {
+			t.Fatalf("expected error text in add view, got %q", rendered)
+		}
+	})
+
+	t.Run("edit mode places error directly after passphrase status", func(t *testing.T) {
+		t.Parallel()
+		form := newEditForm(model.Host{Alias: "demo", HostName: "10.0.0.1", Managed: true})
+		_ = form.init()
+		form.errorText = "host is required"
+
+		rendered := ansi.Strip(form.view(newStyles(), 70, 50))
+		lines := strings.Split(rendered, "\n")
+		passphraseIdx, errIdx := -1, -1
+		for i, line := range lines {
+			if strings.Contains(line, "Passphrase: not stored") {
+				passphraseIdx = i
+			}
+			if strings.Contains(line, "host is required") {
+				errIdx = i
+			}
+		}
+		if passphraseIdx < 0 || errIdx < 0 {
+			t.Fatalf("expected passphrase status and error lines in edit view, got %q", rendered)
+		}
+		if errIdx != passphraseIdx+1 {
+			t.Fatalf("expected error directly after passphrase status (line %d), got line %d", passphraseIdx+1, errIdx)
+		}
+	})
+}
