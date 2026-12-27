@@ -73,13 +73,9 @@ func SortEntries(entries []Entry) {
 }
 
 type TransferProgress struct {
-	Direction    string
-	CurrentPath  string
-	BytesDone    int64
-	BytesTotal   int64
-	ItemsDone    int
-	ItemsTotal   int
-	CurrentBytes int64
-	CurrentTotal int64
-	Completed    bool
+	CurrentPath string
+	BytesDone   int64
+	BytesTotal  int64
+	ItemsDone   int
+	ItemsTotal  int
 }

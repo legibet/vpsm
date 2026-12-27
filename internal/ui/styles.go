@@ -35,7 +35,6 @@ type styleSet struct {
 	formUnderline   lipgloss.Style
 	star            lipgloss.Style
 	detailName      lipgloss.Style
-	separator       lipgloss.Style
 	indicator       lipgloss.Style
 	formSection     lipgloss.Style
 }
@@ -82,7 +81,6 @@ func newStyles() styleSet {
 		formUnderline:   lipgloss.NewStyle().Foreground(accent),
 		star:            lipgloss.NewStyle().Foreground(warm),
 		detailName:      lipgloss.NewStyle().Bold(true).Foreground(accent),
-		separator:       lipgloss.NewStyle().Foreground(mutedColor),
 		indicator:       lipgloss.NewStyle().Foreground(accent),
 		formSection:     lipgloss.NewStyle().Bold(true),
 	}

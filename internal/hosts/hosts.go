@@ -187,7 +187,7 @@ func (s HostService) AddManagedHost(ctx context.Context, input AddManagedHostInp
 		}
 
 		if _, err := s.metadata.SetFavorite(ctx, alias, true); err != nil {
-			rollbackErr := s.restoreFavorite(ctx, alias, favoriteState, true)
+			rollbackErr := s.restoreFavorite(ctx, alias, favoriteState)
 			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passphrases, alias, passphraseState))
 			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
 			rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, managedHostSnapshot{}))
@@ -209,11 +209,11 @@ func (s HostService) UpdateManagedHost(ctx context.Context, input UpdateManagedH
 		return s.renameManagedHost(ctx, alias, newAlias, input)
 	}
 
-	return s.updateManagedHostFields(ctx, alias, input)
+	return s.updateManagedHostFields(alias, input)
 }
 
 // updateManagedHostFields updates all fields for an existing alias (no rename).
-func (s HostService) updateManagedHostFields(ctx context.Context, alias string, input UpdateManagedHostInput) error {
+func (s HostService) updateManagedHostFields(alias string, input UpdateManagedHostInput) error {
 	currentHost, err := s.getManagedHost(alias)
 	if err != nil {
 		return err
@@ -417,7 +417,7 @@ func (s HostService) DeleteManagedHost(ctx context.Context, alias string) error 
 // UpdateSystemHostOverlay writes a partial override block in vpsm.conf for a
 // system host. Only fields that differ from the original system host values
 // are written. Rename is not supported for overlays.
-func (s HostService) UpdateSystemHostOverlay(ctx context.Context, _ model.Host, input UpdateManagedHostInput) error {
+func (s HostService) UpdateSystemHostOverlay(input UpdateManagedHostInput) error {
 	alias := NormalizeAlias(input.Alias)
 	baseHost, ok, err := s.managedHosts.LookupSystemBase(alias)
 	if err != nil {
@@ -514,7 +514,7 @@ func (s HostService) UpdateSystemHostOverlay(ctx context.Context, _ model.Host, 
 
 // DeleteOverlay removes the overlay block for a system host from vpsm.conf.
 // The host reverts to its original system config values.
-func (s HostService) DeleteOverlay(ctx context.Context, alias string) error {
+func (s HostService) DeleteOverlay(alias string) error {
 	alias = NormalizeAlias(alias)
 	if alias == "" {
 		return fmt.Errorf("alias is required")
@@ -687,10 +687,7 @@ func (s HostService) loadOverlaySnapshot(alias string) (managedHostSnapshot, err
 	return managedHostSnapshot{host: host, ok: true}, nil
 }
 
-func (s HostService) restoreFavorite(ctx context.Context, alias string, snapshot favoriteSnapshot, touched bool) error {
-	if !touched {
-		return nil
-	}
+func (s HostService) restoreFavorite(ctx context.Context, alias string, snapshot favoriteSnapshot) error {
 	if !snapshot.exists {
 		return s.metadata.DeleteMetadata(ctx, alias)
 	}

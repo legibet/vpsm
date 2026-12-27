@@ -24,9 +24,12 @@ func TestPasswordLifecycle(t *testing.T) {
 		t.Fatalf("expected password to be present")
 	}
 
-	password, err := GetPassword("demo")
+	password, exists, err := GetPasswordIfExists("demo")
 	if err != nil {
 		t.Fatalf("get password: %v", err)
+	}
+	if !exists {
+		t.Fatalf("expected password to exist")
 	}
 	if password != "s3cr3t" {
 		t.Fatalf("unexpected password: %q", password)
@@ -44,9 +47,12 @@ func TestPasswordLifecycle(t *testing.T) {
 		t.Fatalf("expected password to be removed")
 	}
 
-	_, err = GetPassword("demo")
-	if !errors.Is(err, keyring.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound, got %v", err)
+	password, exists, err = GetPasswordIfExists("demo")
+	if err != nil {
+		t.Fatalf("get password after delete: %v", err)
+	}
+	if exists || password != "" {
+		t.Fatalf("expected password to be absent, got exists=%v password=%q", exists, password)
 	}
 }
 

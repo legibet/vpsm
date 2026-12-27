@@ -52,14 +52,6 @@ func (h Host) TargetName() string {
 	return h.Alias
 }
 
-func (h Host) DisplayLabel() string {
-	if strings.TrimSpace(h.DisplayName) != "" {
-		return h.DisplayName
-	}
-
-	return h.Alias
-}
-
 func (h Host) IsConfigBacked() bool {
 	return h.Source != ""
 }
