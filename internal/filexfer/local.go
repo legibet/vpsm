@@ -13,22 +13,7 @@ func ReadLocalDir(path string, showHidden bool) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	entries := make([]Entry, 0, len(all))
-	for _, entry := range all {
-		if !showHidden && entry.IsHidden {
-			continue
-		}
-		if entry.Mode&os.ModeSymlink != 0 {
-			if info, err := os.Stat(entry.Path); err == nil {
-				entry.IsDir = info.IsDir()
-			}
-		}
-		entries = append(entries, entry)
-	}
-
-	SortEntries(entries)
-	return entries, nil
+	return filterAndSortDirEntries(all, showHidden, os.Stat), nil
 }
 
 // listLocalDir lists a directory without following symlinks.

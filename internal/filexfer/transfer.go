@@ -276,31 +276,40 @@ func (f *RemoteFS) transferItem(ctx context.Context, upload bool, item transferI
 	}
 }
 
-func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, state *transferState) (err error) {
-	if err := f.client.MkdirAll(path.Dir(item.dst)); err != nil {
-		return fmt.Errorf("create remote parent directory for %q: %w", item.dst, err)
+type atomicCopyOps struct {
+	dstLabel    string
+	mkdirParent func(dst string) error
+	openSource  func(src string) (io.ReadCloser, error)
+	tempPath    func(dst string) string
+	openTarget  func(tempPath string, mode os.FileMode) (io.WriteCloser, error)
+	remove      func(path string) error
+	isNotExist  func(error) bool
+	chtimes     func(path string, atime, mtime time.Time) error
+	replace     func(tempPath, dst string) error
+}
+
+func copyFileAtomically(ctx context.Context, item transferItem, state *transferState, ops atomicCopyOps) error {
+	if err := ops.mkdirParent(item.dst); err != nil {
+		return fmt.Errorf("create %s parent directory for %q: %w", ops.dstLabel, item.dst, err)
 	}
 
-	source, err := os.Open(item.src)
+	source, err := ops.openSource(item.src)
 	if err != nil {
-		return fmt.Errorf("open local file %q: %w", item.src, err)
+		return err
 	}
-	defer func() {
-		_ = source.Close()
-	}()
+	defer func() { _ = source.Close() }()
 
-	tempPath := tempRemotePath(item.dst)
-	_ = f.client.Remove(tempPath)
+	tempPath := ops.tempPath(item.dst)
+	_ = ops.remove(tempPath)
 
-	target, err := f.clientWriter(tempPath, item.mode)
+	target, err := ops.openTarget(tempPath, item.mode)
 	if err != nil {
 		return err
 	}
 
 	cleanupTemp := func(baseErr error) error {
-		removeErr := f.client.Remove(tempPath)
-		if removeErr != nil && !isRemoteNotExist(removeErr) {
-			return errors.Join(baseErr, fmt.Errorf("cleanup remote temp file %q: %w", tempPath, removeErr))
+		if removeErr := ops.remove(tempPath); removeErr != nil && !ops.isNotExist(removeErr) {
+			return errors.Join(baseErr, fmt.Errorf("cleanup %s temp file %q: %w", ops.dstLabel, tempPath, removeErr))
 		}
 		return baseErr
 	}
@@ -310,62 +319,63 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 		return cleanupTemp(err)
 	}
 	if err := target.Close(); err != nil {
-		return cleanupTemp(fmt.Errorf("close remote file %q: %w", tempPath, err))
+		return cleanupTemp(fmt.Errorf("close %s file %q: %w", ops.dstLabel, tempPath, err))
 	}
-	if err := f.client.Chtimes(tempPath, item.modTime, item.modTime); err != nil {
-		return cleanupTemp(fmt.Errorf("set remote times for %q: %w", tempPath, err))
+	if err := ops.chtimes(tempPath, item.modTime, item.modTime); err != nil {
+		return cleanupTemp(fmt.Errorf("set %s times for %q: %w", ops.dstLabel, tempPath, err))
 	}
-	if err := f.replaceFile(tempPath, item.dst); err != nil {
+	if err := ops.replace(tempPath, item.dst); err != nil {
 		return cleanupTemp(err)
 	}
-
 	return nil
 }
 
-func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem, state *transferState) (err error) {
-	if err := os.MkdirAll(filepath.Dir(item.dst), 0o755); err != nil {
-		return fmt.Errorf("create local parent directory for %q: %w", item.dst, err)
-	}
+func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, state *transferState) error {
+	return copyFileAtomically(ctx, item, state, atomicCopyOps{
+		dstLabel:    "remote",
+		mkdirParent: func(dst string) error { return f.client.MkdirAll(path.Dir(dst)) },
+		openSource: func(src string) (io.ReadCloser, error) {
+			file, err := os.Open(src)
+			if err != nil {
+				return nil, fmt.Errorf("open local file %q: %w", src, err)
+			}
+			return file, nil
+		},
+		tempPath:   tempRemotePath,
+		openTarget: f.clientWriter,
+		remove:     f.client.Remove,
+		isNotExist: isRemoteNotExist,
+		chtimes:    f.client.Chtimes,
+		replace:    f.replaceFile,
+	})
+}
 
-	source, _, err := f.clientReader(item.src)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = source.Close()
-	}()
-
-	tempPath := tempLocalPath(item.dst)
-	_ = os.Remove(tempPath)
-
-	target, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, item.mode.Perm())
-	if err != nil {
-		return fmt.Errorf("open local temp file %q for write: %w", tempPath, err)
-	}
-
-	cleanupTemp := func(baseErr error) error {
-		removeErr := os.Remove(tempPath)
-		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			return errors.Join(baseErr, fmt.Errorf("cleanup local temp file %q: %w", tempPath, removeErr))
-		}
-		return baseErr
-	}
-
-	if err := copyWithProgress(ctx, source, target, item.src, state); err != nil {
-		_ = target.Close()
-		return cleanupTemp(err)
-	}
-	if err := target.Close(); err != nil {
-		return cleanupTemp(fmt.Errorf("close local file %q: %w", tempPath, err))
-	}
-	if err := os.Chtimes(tempPath, item.modTime, item.modTime); err != nil {
-		return cleanupTemp(fmt.Errorf("set local times for %q: %w", tempPath, err))
-	}
-	if err := os.Rename(tempPath, item.dst); err != nil {
-		return cleanupTemp(fmt.Errorf("replace local file %q with %q: %w", item.dst, tempPath, err))
-	}
-
-	return nil
+func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem, state *transferState) error {
+	return copyFileAtomically(ctx, item, state, atomicCopyOps{
+		dstLabel:    "local",
+		mkdirParent: func(dst string) error { return os.MkdirAll(filepath.Dir(dst), 0o755) },
+		openSource: func(src string) (io.ReadCloser, error) {
+			source, _, err := f.clientReader(src)
+			return source, err
+		},
+		tempPath: tempLocalPath,
+		openTarget: func(tempPath string, mode os.FileMode) (io.WriteCloser, error) {
+			file, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
+			if err != nil {
+				return nil, fmt.Errorf("open local temp file %q for write: %w", tempPath, err)
+			}
+			return file, nil
+		},
+		remove:     os.Remove,
+		isNotExist: func(err error) bool { return errors.Is(err, os.ErrNotExist) },
+		chtimes:    os.Chtimes,
+		replace: func(tempPath, dst string) error {
+			if err := os.Rename(tempPath, dst); err != nil {
+				return fmt.Errorf("replace local file %q with %q: %w", dst, tempPath, err)
+			}
+			return nil
+		},
+	})
 }
 
 type transferState struct {
@@ -411,12 +421,14 @@ func (s *transferState) emitProgress() {
 	s.emit(s.progress)
 }
 
+func tempPartPath(targetPath string, base, dir func(string) string, join func(...string) string) string {
+	return join(dir(targetPath), fmt.Sprintf(".%s.vpsm-part-%d", base(targetPath), time.Now().UnixNano()))
+}
+
 func tempRemotePath(targetPath string) string {
-	base := path.Base(targetPath)
-	return path.Join(path.Dir(targetPath), fmt.Sprintf(".%s.vpsm-part-%d", base, time.Now().UnixNano()))
+	return tempPartPath(targetPath, path.Base, path.Dir, path.Join)
 }
 
 func tempLocalPath(targetPath string) string {
-	base := filepath.Base(targetPath)
-	return filepath.Join(filepath.Dir(targetPath), fmt.Sprintf(".%s.vpsm-part-%d", base, time.Now().UnixNano()))
+	return tempPartPath(targetPath, filepath.Base, filepath.Dir, filepath.Join)
 }

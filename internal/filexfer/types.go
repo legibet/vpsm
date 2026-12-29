@@ -72,6 +72,23 @@ func SortEntries(entries []Entry) {
 	})
 }
 
+func filterAndSortDirEntries(all []Entry, showHidden bool, stat func(string) (os.FileInfo, error)) []Entry {
+	entries := make([]Entry, 0, len(all))
+	for _, entry := range all {
+		if !showHidden && entry.IsHidden {
+			continue
+		}
+		if entry.Mode&os.ModeSymlink != 0 {
+			if info, err := stat(entry.Path); err == nil {
+				entry.IsDir = info.IsDir()
+			}
+		}
+		entries = append(entries, entry)
+	}
+	SortEntries(entries)
+	return entries
+}
+
 type TransferProgress struct {
 	CurrentPath string
 	BytesDone   int64
