@@ -3,22 +3,9 @@
 package session
 
 import (
-	"context"
-	"fmt"
 	"os/exec"
 	"testing"
 )
-
-func TestIsUserInterruptErrorReturnsTrueForContextCanceled(t *testing.T) {
-	t.Parallel()
-
-	if !isUserInterruptError(context.Canceled) {
-		t.Fatal("expected context.Canceled to be treated as user interrupt")
-	}
-	if !isUserInterruptError(fmt.Errorf("wrapped: %w", context.Canceled)) {
-		t.Fatal("expected wrapped context.Canceled to be treated as user interrupt")
-	}
-}
 
 func TestIsUserInterruptErrorReturnsTrueForExit130(t *testing.T) {
 	t.Parallel()

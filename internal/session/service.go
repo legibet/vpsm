@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"strings"
+	"syscall"
 
 	"vpsm/internal/filexfer"
 	"vpsm/internal/model"
@@ -53,9 +53,6 @@ func (s Service) Connect(ctx context.Context, alias string) error {
 		}
 	}
 
-	restoreInterrupt := isolateInteractiveInterrupt()
-	defer restoreInterrupt()
-
 	cmd, err := sshutil.BuildCommandWithCredentials(ctx, host, creds)
 	if err != nil {
 		return err
@@ -63,9 +60,14 @@ func (s Service) Connect(ctx context.Context, alias string) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	// The default SIGKILL would stop ssh before it restores the terminal.
+	// Windows cannot send this signal, but the console delivers Ctrl+C to ssh.
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(os.Interrupt)
+	}
 
 	if err := cmd.Run(); err != nil {
-		if isUserInterruptError(err) {
+		if ctx.Err() != nil || isUserInterruptError(err) {
 			return nil
 		}
 		return fmt.Errorf("run ssh for %q: %w", alias, err)
@@ -142,27 +144,13 @@ func loadCredentials(alias string) (sshutil.AuthCredentials, error) {
 	}, nil
 }
 
-// isolateInteractiveInterrupt detaches os.Interrupt from any active signal
-// context and catches it without setting SIG_IGN so the child ssh process
-// inherits default SIGINT handling from the foreground terminal.
-func isolateInteractiveInterrupt() func() {
-	signal.Reset(os.Interrupt)
-	discard := make(chan os.Signal, 1)
-	signal.Notify(discard, os.Interrupt)
-	return func() {
-		signal.Stop(discard)
-	}
-}
-
+// isUserInterruptError reports whether ssh was ended by Ctrl+C, either directly
+// or through a remote shell that returned 130.
 func isUserInterruptError(err error) bool {
-	if errors.Is(err, context.Canceled) {
-		return true
-	}
-
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
 		return false
 	}
-
-	return exitErr.ExitCode() == 130 || isInterruptExitError(exitErr)
+	status, ok := exitErr.Sys().(syscall.WaitStatus)
+	return exitErr.ExitCode() == 130 || (ok && status.Signaled() && status.Signal() == syscall.SIGINT)
 }

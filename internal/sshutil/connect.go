@@ -8,12 +8,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"vpsm/internal/model"
 )
-
-const interactiveCancelWaitDelay = 5 * time.Second
 
 var safeAliasPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -23,16 +20,9 @@ type AuthCredentials struct {
 	Passphrase string
 }
 
-// BuildCommandWithCredentials builds an interactive ssh command with full
-// credential support and graceful cancellation.
+// BuildCommandWithCredentials builds an ssh command with full credential support.
 func BuildCommandWithCredentials(ctx context.Context, host model.Host, creds AuthCredentials) (*exec.Cmd, error) {
-	cmd, err := buildSSHCommandContext(ctx, host, creds, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	configureInteractiveCancel(cmd)
-	return cmd, nil
+	return buildSSHCommandContext(ctx, host, creds, nil)
 }
 
 // BuildSubsystemCommandWithCredentials builds an ssh subsystem command with full
