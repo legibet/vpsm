@@ -1093,20 +1093,6 @@ func (m tuiModel) footerHints() []footerHint {
 	return hints
 }
 
-// footerText returns the plain-text footer for test assertions.
-func (m tuiModel) footerText() string {
-	hints := m.footerHints()
-	parts := make([]string, len(hints))
-	for i, h := range hints {
-		if h.desc == "" {
-			parts[i] = h.key
-		} else {
-			parts[i] = h.key + " " + h.desc
-		}
-	}
-	return strings.Join(parts, "  ")
-}
-
 func (m tuiModel) formPanelWidth() int {
 	width := m.viewWidth()
 	if m.isCompactLayout() {
