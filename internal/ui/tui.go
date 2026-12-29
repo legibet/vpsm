@@ -11,16 +11,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
 
-	M "vpsm/internal/model"
+	"vpsm/internal/model"
 	"vpsm/internal/sshutil"
 )
 
-type HostItem = M.Host
-
 type Options struct {
-	Hosts          []M.Host
+	Hosts          []model.Host
 	ToggleFavorite func(alias string) error
-	RefreshHosts   func() ([]HostItem, string, error)
+	RefreshHosts   func() ([]model.Host, string, error)
 	CreateHost     func(input CreateHostInput) error
 	UpdateHost     func(input UpdateHostInput) error
 	DeleteHost     func(alias string) error
@@ -53,7 +51,7 @@ const (
 )
 
 type hostsLoadedMsg struct {
-	hosts       []M.Host
+	hosts       []model.Host
 	status      string
 	selectAlias string
 	err         error
@@ -68,8 +66,8 @@ const (
 )
 
 type tuiModel struct {
-	hosts          []M.Host
-	filtered       []M.Host
+	hosts          []model.Host
+	filtered       []model.Host
 	cursor         int
 	query          string
 	searchMode     bool
@@ -87,7 +85,7 @@ type tuiModel struct {
 	keySetupPlan   sshutil.KeySetupPlan
 	styles         styleSet
 	toggleFavorite func(alias string) error
-	refreshHosts   func() ([]HostItem, string, error)
+	refreshHosts   func() ([]model.Host, string, error)
 	createHost     func(input CreateHostInput) error
 	updateHost     func(input UpdateHostInput) error
 	deleteHost     func(alias string) error
@@ -117,12 +115,12 @@ func Run(options Options) (string, error) {
 		return "", err
 	}
 
-	model, ok := finalModel.(tuiModel)
+	finalTUI, ok := finalModel.(tuiModel)
 	if !ok {
 		return "", fmt.Errorf("unexpected bubble tea model type %T", finalModel)
 	}
 
-	return model.selectedHost, nil
+	return finalTUI.selectedHost, nil
 }
 
 func (m tuiModel) Init() tea.Cmd {
@@ -515,7 +513,7 @@ func (m *tuiModel) setStatus(text string, kind statusKind) {
 	m.statusType = kind
 }
 
-func refreshHostsCmd(refresh func() ([]HostItem, string, error), selectAlias string) tea.Cmd {
+func refreshHostsCmd(refresh func() ([]model.Host, string, error), selectAlias string) tea.Cmd {
 	return func() tea.Msg {
 		items, status, err := refresh()
 		return hostsLoadedMsg{hosts: items, status: status, selectAlias: selectAlias, err: err}
@@ -524,7 +522,7 @@ func refreshHostsCmd(refresh func() ([]HostItem, string, error), selectAlias str
 
 // reloadMsg refreshes the host list (when refresh is set) and returns a
 // hostsLoadedMsg whose status combines base with any status from the refresh.
-func reloadMsg(refresh func() ([]HostItem, string, error), base, selectAlias string) tea.Msg {
+func reloadMsg(refresh func() ([]model.Host, string, error), base, selectAlias string) tea.Msg {
 	if refresh == nil {
 		return hostsLoadedMsg{status: base, selectAlias: selectAlias}
 	}
@@ -538,7 +536,7 @@ func reloadMsg(refresh func() ([]HostItem, string, error), base, selectAlias str
 	return hostsLoadedMsg{hosts: items, status: base, selectAlias: selectAlias}
 }
 
-func toggleFavoriteCmd(alias string, toggle func(string) error, refresh func() ([]HostItem, string, error)) tea.Cmd {
+func toggleFavoriteCmd(alias string, toggle func(string) error, refresh func() ([]model.Host, string, error)) tea.Cmd {
 	return func() tea.Msg {
 		if err := toggle(alias); err != nil {
 			return hostsLoadedMsg{err: err}
@@ -547,7 +545,7 @@ func toggleFavoriteCmd(alias string, toggle func(string) error, refresh func() (
 	}
 }
 
-func createHostCmd(input CreateHostInput, create func(CreateHostInput) error, refresh func() ([]HostItem, string, error)) tea.Cmd {
+func createHostCmd(input CreateHostInput, create func(CreateHostInput) error, refresh func() ([]model.Host, string, error)) tea.Cmd {
 	return func() tea.Msg {
 		if create == nil {
 			return hostsLoadedMsg{err: fmt.Errorf("create host action is unavailable")}
@@ -653,7 +651,7 @@ func (m tuiModel) renderListPanel(width, height int) string {
 // renderListItem returns a single-line representation of a host entry.
 // Format: [▸| ] [★| ] <primary>           <user@host:port>  <tag>
 // Primary is DisplayName when available, otherwise Alias.
-func (m tuiModel) renderListItem(host M.Host, width int) string {
+func (m tuiModel) renderListItem(host model.Host, width int) string {
 	contentWidth := m.listContentWidth(width)
 	selected := len(m.filtered) > 0 && host.Alias == m.filtered[m.cursor].Alias
 	primaryStyle := m.styles.alias
@@ -864,7 +862,7 @@ func (m tuiModel) detailRow(label, value string) string {
 	)
 }
 
-func (m tuiModel) visibleHosts() []M.Host {
+func (m tuiModel) visibleHosts() []model.Host {
 	if len(m.filtered) == 0 {
 		return nil
 	}
@@ -1156,7 +1154,7 @@ func scrollFormContent(body string, focusLine, availableHeight int) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-func sourceLabel(host M.Host) string {
+func sourceLabel(host model.Host) string {
 	if host.Managed {
 		return "vpsm managed"
 	}
@@ -1169,7 +1167,7 @@ func sourceLabel(host M.Host) string {
 	return filepath.Base(host.Source)
 }
 
-func listTargetLabel(host M.Host) string {
+func listTargetLabel(host model.Host) string {
 	target := host.TargetName()
 	if host.Port > 0 && host.Port != 22 {
 		target = fmt.Sprintf("%s:%d", target, host.Port)
@@ -1183,19 +1181,19 @@ func listTargetLabel(host M.Host) string {
 	return user + " @ " + target
 }
 
-func hasNetworkDirectives(host M.Host) bool {
+func hasNetworkDirectives(host model.Host) bool {
 	return host.ProxyJump != "" || host.ProxyCommand != "" || host.ForwardAgent != "" ||
 		len(host.LocalForward) > 0 || len(host.RemoteForward) > 0
 }
 
-func connectionMode(host M.Host) string {
+func connectionMode(host model.Host) string {
 	if sshutil.CanUseAlias(host) {
 		return "ssh-config alias"
 	}
 	return "direct target"
 }
 
-func updateHostCmd(input UpdateHostInput, update func(UpdateHostInput) error, refresh func() ([]HostItem, string, error)) tea.Cmd {
+func updateHostCmd(input UpdateHostInput, update func(UpdateHostInput) error, refresh func() ([]model.Host, string, error)) tea.Cmd {
 	return func() tea.Msg {
 		if update == nil {
 			return hostsLoadedMsg{err: fmt.Errorf("update host action is unavailable")}
@@ -1214,7 +1212,7 @@ func updateHostCmd(input UpdateHostInput, update func(UpdateHostInput) error, re
 	}
 }
 
-func deleteHostCmd(alias string, remove func(string) error, refresh func() ([]HostItem, string, error)) tea.Cmd {
+func deleteHostCmd(alias string, remove func(string) error, refresh func() ([]model.Host, string, error)) tea.Cmd {
 	return func() tea.Msg {
 		if remove == nil {
 			return hostsLoadedMsg{err: fmt.Errorf("delete host action is unavailable")}
@@ -1226,7 +1224,7 @@ func deleteHostCmd(alias string, remove func(string) error, refresh func() ([]Ho
 	}
 }
 
-func setupHostKeyCmd(alias string, setup func(string, io.Reader, io.Writer, io.Writer) error, refresh func() ([]HostItem, string, error)) tea.Cmd {
+func setupHostKeyCmd(alias string, setup func(string, io.Reader, io.Writer, io.Writer) error, refresh func() ([]model.Host, string, error)) tea.Cmd {
 	if setup == nil {
 		return func() tea.Msg {
 			return hostsLoadedMsg{err: fmt.Errorf("ssh key setup action is unavailable")}
@@ -1290,7 +1288,7 @@ func (c *keySetupExecCommand) SetStderr(stderr io.Writer) {
 	c.stderr = stderr
 }
 
-func connectionPreview(host M.Host) string {
+func connectionPreview(host model.Host) string {
 	args, err := sshutil.BuildArgs(host)
 	if err != nil {
 		return err.Error()
