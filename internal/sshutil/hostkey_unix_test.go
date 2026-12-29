@@ -43,6 +43,22 @@ func TestEnsureHostKeyAcceptedRejectsUnknownHostKeyWithoutInteractiveTerminal(t 
 	}
 }
 
+func TestEnsureHostKeyAcceptedBlocksUnsafeHostFieldsBeforeRunningSSH(t *testing.T) {
+	installFakeCommand(t, "ssh", "#!/bin/sh\necho 'ssh should not be invoked' >&2\nexit 99\n")
+
+	err := sshutil.EnsureHostKeyAcceptedContext(context.Background(), model.Host{
+		Alias:    "demo",
+		HostName: "-oProxyCommand=id",
+		User:     "root",
+	}, strings.NewReader(""), nil, nil)
+	if err == nil {
+		t.Fatal("expected invalid hostname error")
+	}
+	if !strings.Contains(err.Error(), "hostname") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func installFakeSSH(t *testing.T, strictHostKeyChecking string) {
 	t.Helper()
 

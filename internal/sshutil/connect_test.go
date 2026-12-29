@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"vpsm/internal/model"
@@ -24,7 +26,7 @@ func TestBuildArgsUsesAliasWhenSafe(t *testing.T) {
 		t.Fatalf("build args: %v", err)
 	}
 
-	if !reflect.DeepEqual(args, []string{"hk-prod-01"}) {
+	if !reflect.DeepEqual(args, []string{"--", "hk-prod-01"}) {
 		t.Fatalf("unexpected args: %#v", args)
 	}
 }
@@ -44,8 +46,115 @@ func TestBuildArgsFallsBackForUnicodeAlias(t *testing.T) {
 		t.Fatalf("build args: %v", err)
 	}
 
-	if !reflect.DeepEqual(args, []string{"cosmos@124.16.71.246"}) {
+	if !reflect.DeepEqual(args, []string{"--", "cosmos@124.16.71.246"}) {
 		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
+func TestBuildArgsFallsBackForLeadingHyphenAlias(t *testing.T) {
+	t.Parallel()
+
+	host := model.Host{
+		Alias:    "-oProxyCommand=id",
+		HostName: "203.0.113.10",
+		User:     "ubuntu",
+		Port:     2222,
+		Source:   "/home/user/.ssh/config",
+	}
+	if CanUseAlias(host) {
+		t.Fatalf("expected CanUseAlias to reject leading-hyphen alias %q", host.Alias)
+	}
+
+	args, err := BuildArgs(host)
+	if err != nil {
+		t.Fatalf("build args: %v", err)
+	}
+
+	want := []string{"-p", "2222", "--", "ubuntu@203.0.113.10"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("unexpected args: got %#v want %#v", args, want)
+	}
+}
+
+func TestBuildArgsRejectsUnsafeHostNameOrUser(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		host    model.Host
+		wantErr string
+	}{
+		{
+			name: "leading hyphen hostname on direct target",
+			host: model.Host{
+				Alias:    "-evil",
+				HostName: "-oProxyCommand=id",
+				User:     "root",
+				Source:   "/home/user/.ssh/config",
+			},
+			wantErr: "hostname",
+		},
+		{
+			name: "leading hyphen hostname on safe alias",
+			host: model.Host{
+				Alias:    "prod",
+				HostName: "-oProxyCommand=id",
+				User:     "root",
+				Source:   "/home/user/.ssh/config",
+			},
+			wantErr: "hostname",
+		},
+		{
+			name: "whitespace in hostname",
+			host: model.Host{
+				Alias:    "manual",
+				HostName: "203.0.113.10 -oProxyCommand=id",
+				User:     "root",
+			},
+			wantErr: "hostname",
+		},
+		{
+			name: "leading hyphen user on direct target",
+			host: model.Host{
+				Alias:    "manual",
+				HostName: "203.0.113.10",
+				User:     "-oProxyCommand=id",
+			},
+			wantErr: "user",
+		},
+		{
+			name: "leading hyphen user on safe alias",
+			host: model.Host{
+				Alias:    "prod",
+				HostName: "203.0.113.10",
+				User:     "-oProxyCommand=id",
+				Source:   "/home/user/.ssh/config",
+			},
+			wantErr: "user",
+		},
+		{
+			name: "whitespace in user",
+			host: model.Host{
+				Alias:    "manual",
+				HostName: "203.0.113.10",
+				User:     "root -oProxyCommand=id",
+			},
+			wantErr: "user",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			args, err := BuildArgs(tc.host)
+			if err == nil {
+				t.Fatalf("expected error, got args %#v", args)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }
 
@@ -62,7 +171,7 @@ func TestBuildArgsUsesDirectTargetForManualHost(t *testing.T) {
 		t.Fatalf("build args: %v", err)
 	}
 
-	if !reflect.DeepEqual(args, []string{"-p", "2201", "ubuntu@10.0.0.2"}) {
+	if !reflect.DeepEqual(args, []string{"-p", "2201", "--", "ubuntu@10.0.0.2"}) {
 		t.Fatalf("unexpected args: %#v", args)
 	}
 }
@@ -81,7 +190,7 @@ func TestBuildArgsIncludesIdentityFile(t *testing.T) {
 		t.Fatalf("build args: %v", err)
 	}
 
-	expected := []string{"-i", "~/.ssh/id_ed25519", "-p", "2222", "root@10.0.0.3"}
+	expected := []string{"-i", "~/.ssh/id_ed25519", "-p", "2222", "--", "root@10.0.0.3"}
 	if !reflect.DeepEqual(args, expected) {
 		t.Fatalf("unexpected args: %#v", args)
 	}
@@ -175,20 +284,27 @@ func TestBuildCommandWithCredentialsBothPasswordAndPassphrase(t *testing.T) {
 	}
 }
 
-func TestBuildSSHCommandContextIncludesExtraArgs(t *testing.T) {
+func TestBuildSSHCommandContextSeparatesOptionsAndRemoteArgs(t *testing.T) {
 	t.Parallel()
 
 	cmd, err := buildSSHCommandContext(context.Background(), model.Host{
 		Alias:    "demo",
 		HostName: "10.0.0.5",
 		User:     "root",
-	}, AuthCredentials{Password: "s3cr3t"}, []string{"echo hello"})
+	}, AuthCredentials{Password: "s3cr3t"}, []string{"-T"}, []string{"echo hello"})
 	if err != nil {
 		t.Fatalf("build remote command: %v", err)
 	}
 
-	if got := cmd.Args[len(cmd.Args)-1]; got != "echo hello" {
-		t.Fatalf("expected remote command at the end, got %q", got)
+	want := []string{
+		"ssh",
+		"-o", "PreferredAuthentications=publickey,password,keyboard-interactive",
+		"-T",
+		"--", "root@10.0.0.5",
+		"echo hello",
+	}
+	if !slices.Equal(cmd.Args, want) {
+		t.Fatalf("unexpected command args: got %#v want %#v", cmd.Args, want)
 	}
 }
 
@@ -199,12 +315,41 @@ func TestBuildSubsystemCommandWithCredentialsIncludesSubsystemRequest(t *testing
 		Alias:    "demo",
 		HostName: "10.0.0.5",
 		User:     "root",
+		Port:     2222,
 	}, AuthCredentials{Password: "s3cr3t"}, "sftp")
 	if err != nil {
 		t.Fatalf("build subsystem command: %v", err)
 	}
 
-	if got := cmd.Args[len(cmd.Args)-2:]; !reflect.DeepEqual(got, []string{"-s", "sftp"}) {
-		t.Fatalf("expected subsystem args at the end, got %#v", got)
+	want := []string{
+		"ssh",
+		"-o", "PreferredAuthentications=publickey,password,keyboard-interactive",
+		"-s",
+		"-p", "2222",
+		"--", "root@10.0.0.5",
+		"sftp",
+	}
+	if !slices.Equal(cmd.Args, want) {
+		t.Fatalf("unexpected subsystem command args: got %#v want %#v", cmd.Args, want)
+	}
+}
+
+func TestBuildSubsystemCommandWithoutCredentialsPlacesFlagBeforeTerminator(t *testing.T) {
+	t.Parallel()
+
+	cmd, err := BuildSubsystemCommandWithCredentials(context.Background(), model.Host{
+		Alias:    "demo",
+		HostName: "10.0.0.5",
+		User:     "root",
+		Source:   "/home/user/.ssh/vpsm.conf",
+		Managed:  true,
+	}, AuthCredentials{}, "sftp")
+	if err != nil {
+		t.Fatalf("build subsystem command: %v", err)
+	}
+
+	want := []string{"ssh", "-s", "--", "demo", "sftp"}
+	if !slices.Equal(cmd.Args, want) {
+		t.Fatalf("unexpected subsystem command args: got %#v want %#v", cmd.Args, want)
 	}
 }

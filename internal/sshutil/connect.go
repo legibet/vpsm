@@ -8,11 +8,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"vpsm/internal/model"
 )
 
-var safeAliasPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var safeAliasPattern = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*$`)
 
 // AuthCredentials holds the optional password and key passphrase for SSH automation.
 type AuthCredentials struct {
@@ -22,7 +23,7 @@ type AuthCredentials struct {
 
 // BuildCommandWithCredentials builds an ssh command with full credential support.
 func BuildCommandWithCredentials(ctx context.Context, host model.Host, creds AuthCredentials) (*exec.Cmd, error) {
-	return buildSSHCommandContext(ctx, host, creds, nil)
+	return buildSSHCommandContext(ctx, host, creds, nil, nil)
 }
 
 // BuildSubsystemCommandWithCredentials builds an ssh subsystem command with full
@@ -33,18 +34,24 @@ func BuildSubsystemCommandWithCredentials(ctx context.Context, host model.Host, 
 		return nil, fmt.Errorf("ssh subsystem is required")
 	}
 
-	return buildSSHCommandContext(ctx, host, creds, []string{"-s", subsystem})
+	return buildSSHCommandContext(ctx, host, creds, []string{"-s"}, []string{subsystem})
 }
 
-func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCredentials, extraArgs []string) (*exec.Cmd, error) {
+func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCredentials, sshOptions, remoteArgs []string) (*exec.Cmd, error) {
 	args, err := BuildArgs(host)
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, extraArgs...)
 
-	cmdArgs := args
 	needAskpass := strings.TrimSpace(creds.Password) != "" || strings.TrimSpace(creds.Passphrase) != ""
+	cmdArgs := make([]string, 0, len(sshOptions)+len(args)+len(remoteArgs)+2)
+	if needAskpass {
+		cmdArgs = append(cmdArgs, "-o", "PreferredAuthentications=publickey,password,keyboard-interactive")
+	}
+	cmdArgs = append(cmdArgs, sshOptions...)
+	cmdArgs = append(cmdArgs, args...)
+	cmdArgs = append(cmdArgs, remoteArgs...)
+
 	if !needAskpass {
 		return exec.CommandContext(ctx, "ssh", cmdArgs...), nil
 	}
@@ -54,7 +61,6 @@ func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCred
 		return nil, err
 	}
 
-	cmdArgs = append([]string{"-o", "PreferredAuthentications=publickey,password,keyboard-interactive"}, cmdArgs...)
 	cmd := exec.CommandContext(ctx, "ssh", cmdArgs...)
 	cmd.Env = append(os.Environ(),
 		"DISPLAY=vpsm:0",
@@ -68,21 +74,35 @@ func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCred
 
 // BuildArgs builds the ssh CLI arguments for a host.
 func BuildArgs(host model.Host) ([]string, error) {
-	args := make([]string, 0, 6)
+	hostName := strings.TrimSpace(host.HostName)
+	if hostName != "" {
+		if err := validateTargetField("hostname", hostName); err != nil {
+			return nil, fmt.Errorf("host %q has invalid %w", host.Alias, err)
+		}
+	}
+
+	user := strings.TrimSpace(host.User)
+	if user != "" {
+		if err := validateTargetField("user", user); err != nil {
+			return nil, fmt.Errorf("host %q has invalid %w", host.Alias, err)
+		}
+	}
+
+	args := make([]string, 0, 7)
 	if identityFile := strings.TrimSpace(host.IdentityFile); identityFile != "" {
 		args = append(args, "-i", identityFile)
 	}
 
 	if CanUseAlias(host) {
-		return append(args, host.Alias), nil
+		return append(args, "--", host.Alias), nil
 	}
 
-	target := strings.TrimSpace(host.HostName)
-	if target == "" {
+	if hostName == "" {
 		return nil, fmt.Errorf("host %q has no usable hostname", host.Alias)
 	}
 
-	if user := strings.TrimSpace(host.User); user != "" {
+	target := hostName
+	if user != "" {
 		target = user + "@" + target
 	}
 
@@ -90,8 +110,18 @@ func BuildArgs(host model.Host) ([]string, error) {
 		args = append(args, "-p", strconv.Itoa(port))
 	}
 
-	args = append(args, target)
+	args = append(args, "--", target)
 	return args, nil
+}
+
+func validateTargetField(field, value string) error {
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("%s %q must not start with '-'", field, value)
+	}
+	if strings.ContainsFunc(value, unicode.IsSpace) {
+		return fmt.Errorf("%s %q must not contain whitespace", field, value)
+	}
+	return nil
 }
 
 // CanUseAlias reports whether the host can be addressed by its SSH config alias.

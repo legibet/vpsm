@@ -112,8 +112,8 @@ func InstallPublicKeyWithCredentials(ctx context.Context, host model.Host, creds
 		return errors.New("public key is required")
 	}
 
-	extraArgs := []string{installAuthorizedKeyScript}
-	cmd, err := buildSSHCommandContext(ctx, host, creds, extraArgs)
+	remoteArgs := []string{installAuthorizedKeyScript}
+	cmd, err := buildSSHCommandContext(ctx, host, creds, nil, remoteArgs)
 	if err != nil {
 		return err
 	}

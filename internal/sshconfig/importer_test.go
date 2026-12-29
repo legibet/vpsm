@@ -241,3 +241,31 @@ func TestLookupPathExcludingSkipsManagedOverlayFile(t *testing.T) {
 		t.Fatalf("expected source %q, got %q", mainPath, host.Source)
 	}
 }
+
+func TestParsePathKeepsLeadingHyphenSystemAlias(t *testing.T) {
+	t.Parallel()
+
+	tempDir := t.TempDir()
+	mainPath := filepath.Join(tempDir, "config")
+	content := strings.Join([]string{
+		"Host -legacy-box",
+		"  HostName 203.0.113.10",
+		"  User ubuntu",
+		"  Port 2222",
+		"",
+	}, "\n")
+	if err := os.WriteFile(mainPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	hosts, err := ParsePath(mainPath)
+	if err != nil {
+		t.Fatalf("parse path: %v", err)
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("expected 1 host, got %d", len(hosts))
+	}
+	if hosts[0].Alias != "-legacy-box" || hosts[0].HostName != "203.0.113.10" || hosts[0].User != "ubuntu" || hosts[0].Port != 2222 {
+		t.Fatalf("unexpected imported host: %+v", hosts[0])
+	}
+}

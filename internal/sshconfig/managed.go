@@ -106,6 +106,9 @@ func ValidateAlias(alias string) error {
 	if alias == "" {
 		return fmt.Errorf("alias is required")
 	}
+	if strings.HasPrefix(alias, "-") {
+		return fmt.Errorf("alias must not start with '-'")
+	}
 
 	for _, r := range alias {
 		switch {

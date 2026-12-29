@@ -171,3 +171,29 @@ func TestWriteHostListTextKeepsColumnsAlignedWithWideCharacters(t *testing.T) {
 		t.Fatalf("expected host label to include display name and alias, got %q", buf.String())
 	}
 }
+
+func TestConnectionPreviewIncludesOptionTerminator(t *testing.T) {
+	t.Parallel()
+
+	gotAlias := connectionPreview(model.Host{
+		Alias:    "prod-1",
+		HostName: "203.0.113.10",
+		User:     "root",
+		Source:   "/home/user/.ssh/vpsm.conf",
+		Managed:  true,
+	})
+	if gotAlias != "ssh -- prod-1" {
+		t.Fatalf("unexpected alias preview: got %q want %q", gotAlias, "ssh -- prod-1")
+	}
+
+	gotFallback := connectionPreview(model.Host{
+		Alias:    "-legacy-box",
+		HostName: "203.0.113.10",
+		User:     "ubuntu",
+		Port:     2222,
+		Source:   "/home/user/.ssh/config",
+	})
+	if gotFallback != "ssh -p 2222 -- ubuntu@203.0.113.10" {
+		t.Fatalf("unexpected fallback preview: got %q want %q", gotFallback, "ssh -p 2222 -- ubuntu@203.0.113.10")
+	}
+}

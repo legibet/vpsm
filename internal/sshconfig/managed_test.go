@@ -357,6 +357,40 @@ func TestOverlayCoexistsWithFullManagedHost(t *testing.T) {
 	}
 }
 
+func TestValidateAliasRejectsInvalidAliases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		alias   string
+		wantErr bool
+	}{
+		{name: "valid alias", alias: "prod-01", wantErr: false},
+		{name: "empty alias", alias: "", wantErr: true},
+		{name: "leading hyphen option", alias: "-oProxyCommand=id", wantErr: true},
+		{name: "single hyphen", alias: "-", wantErr: true},
+		{name: "leading space then hyphen", alias: " -demo", wantErr: true},
+		{name: "whitespace", alias: "bad alias", wantErr: true},
+		{name: "wildcard", alias: "prod-*", wantErr: true},
+		{name: "negation", alias: "!prod", wantErr: true},
+		{name: "quotes", alias: `prod"1`, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := ValidateAlias(tc.alias)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for alias %q", tc.alias)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for alias %q: %v", tc.alias, err)
+			}
+		})
+	}
+}
+
 func TestUpsertManagedHostRejectsInvalidAlias(t *testing.T) {
 	t.Parallel()
 
@@ -367,12 +401,14 @@ func TestUpsertManagedHostRejectsInvalidAlias(t *testing.T) {
 		t.Fatalf("ensure managed config: %v", err)
 	}
 
-	err := UpsertManagedHost(managedPath, ImportedHost{
-		Alias:    "bad alias",
-		HostName: "203.0.113.10",
-	})
-	if err == nil {
-		t.Fatal("expected invalid alias error")
+	for _, alias := range []string{"bad alias", "-oProxyCommand=id"} {
+		err := UpsertManagedHost(managedPath, ImportedHost{
+			Alias:    alias,
+			HostName: "203.0.113.10",
+		})
+		if err == nil {
+			t.Fatalf("expected invalid alias error for %q", alias)
+		}
 	}
 
 	hosts, err := ListManagedHosts(managedPath)
