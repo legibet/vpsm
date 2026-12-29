@@ -17,6 +17,7 @@ import (
 	"vpsm/internal/inventory"
 	"vpsm/internal/secret"
 	"vpsm/internal/session"
+	"vpsm/internal/sshutil"
 	"vpsm/internal/store"
 	"vpsm/internal/ui"
 )
@@ -30,6 +31,10 @@ type App struct {
 }
 
 func Run(args []string) error {
+	if sshutil.IsAskpassMode() {
+		return sshutil.RunAskpass(args, os.Stdout)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

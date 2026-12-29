@@ -49,7 +49,7 @@ func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCred
 		return exec.CommandContext(ctx, "ssh", cmdArgs...), nil
 	}
 
-	askpassPath, err := ensureAskpassHelper()
+	askpassPath, err := resolveAskpassHelper()
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +60,9 @@ func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCred
 		"DISPLAY=vpsm:0",
 		"SSH_ASKPASS="+askpassPath,
 		"SSH_ASKPASS_REQUIRE=prefer",
-		"VPSM_SSH_PASSWORD="+creds.Password,
-		"VPSM_SSH_PASSPHRASE="+creds.Passphrase,
+		askpassModeEnv+"=1",
+		askpassPasswordEnv+"="+creds.Password,
+		askpassPassphraseEnv+"="+creds.Passphrase,
 	)
 	return cmd, nil
 }

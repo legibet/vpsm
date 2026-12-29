@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -130,6 +132,70 @@ func TestBuildSetUpdateRejectsConflictingPasswordFlags(t *testing.T) {
 	}, []string{"--password", "secret", "--clear-password"})
 	if !errors.Is(err, errPasswordConflict) {
 		t.Fatalf("expected %v, got %v", errPasswordConflict, err)
+	}
+}
+
+func TestRunAskpassModeSkipsConfigAndStoreInitialization(t *testing.T) {
+	// Point config directories at a regular file so config.EnsureAppDir would
+	// fail if Run did not dispatch askpass mode first.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker file: %v", err)
+	}
+
+	t.Setenv("HOME", blocker)
+	t.Setenv("XDG_CONFIG_HOME", blocker)
+	t.Setenv("APPDATA", blocker)
+	t.Setenv("LOCALAPPDATA", blocker)
+	t.Setenv("VPSM_SSH_ASKPASS", "1")
+	t.Setenv("VPSM_SSH_PASSWORD", `p@ss!^&|%1"`)
+	t.Setenv("VPSM_SSH_PASSPHRASE", `phr@se!^&|%2"`)
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "password prompt resembling CLI flag and hostile shell text",
+			args: []string{`--help & calc.exe | $(id)`},
+			want: `p@ss!^&|%1"` + "\n",
+		},
+		{
+			name: "passphrase prompt",
+			args: []string{"Enter passphrase for key '/home/user/.ssh/id_ed25519':"},
+			want: `phr@se!^&|%2"` + "\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("create pipe: %v", err)
+			}
+			origStdout := os.Stdout
+			os.Stdout = w
+			t.Cleanup(func() {
+				os.Stdout = origStdout
+			})
+
+			runErr := Run(tt.args)
+			_ = w.Close()
+			os.Stdout = origStdout
+
+			out, readErr := io.ReadAll(r)
+			_ = r.Close()
+			if runErr != nil {
+				t.Fatalf("Run in askpass mode failed: %v", runErr)
+			}
+			if readErr != nil {
+				t.Fatalf("read captured stdout: %v", readErr)
+			}
+			if got := string(out); got != tt.want {
+				t.Fatalf("expected %q, got %q", tt.want, got)
+			}
+		})
 	}
 }
 

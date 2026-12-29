@@ -2,6 +2,7 @@ package sshutil
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -99,29 +100,38 @@ func TestBuildCommandWithCredentialsUsesAskpassForPassword(t *testing.T) {
 		t.Fatalf("build command: %v", err)
 	}
 
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve executable: %v", err)
+	}
+
 	if filepath.Base(cmd.Path) != "ssh" {
 		t.Fatalf("expected ssh command, got %q", cmd.Path)
 	}
-	if len(cmd.Args) < 2 || cmd.Args[1] != "-o" {
+	if len(cmd.Args) < 3 || cmd.Args[1] != "-o" || cmd.Args[2] != "PreferredAuthentications=publickey,password,keyboard-interactive" {
 		t.Fatalf("expected preferred authentications option, got %#v", cmd.Args)
 	}
 
 	hasAskpass := false
+	hasAskpassMode := false
 	hasPassword := false
 	hasPassphrase := false
 	for _, entry := range cmd.Env {
-		if len(entry) > len("SSH_ASKPASS=") && entry[:len("SSH_ASKPASS=")] == "SSH_ASKPASS=" {
+		if entry == "SSH_ASKPASS="+exePath {
 			hasAskpass = true
+		}
+		if entry == "VPSM_SSH_ASKPASS=1" {
+			hasAskpassMode = true
 		}
 		if entry == "VPSM_SSH_PASSWORD=s3cr3t" {
 			hasPassword = true
 		}
-		if len(entry) >= len("VPSM_SSH_PASSPHRASE=") && entry[:len("VPSM_SSH_PASSPHRASE=")] == "VPSM_SSH_PASSPHRASE=" {
+		if entry == "VPSM_SSH_PASSPHRASE=" {
 			hasPassphrase = true
 		}
 	}
-	if !hasAskpass || !hasPassword || !hasPassphrase {
-		t.Fatalf("expected askpass env with password and passphrase vars, got %#v", cmd.Env)
+	if !hasAskpass || !hasAskpassMode || !hasPassword || !hasPassphrase {
+		t.Fatalf("expected askpass env pointing to %q with mode, password, and passphrase vars, got %#v", exePath, cmd.Env)
 	}
 }
 
@@ -206,5 +216,37 @@ func TestBuildSubsystemCommandWithCredentialsIncludesSubsystemRequest(t *testing
 
 	if got := cmd.Args[len(cmd.Args)-2:]; !reflect.DeepEqual(got, []string{"-s", "sftp"}) {
 		t.Fatalf("expected subsystem args at the end, got %#v", got)
+	}
+}
+
+func TestBuildCommandWithCredentialsCreatesNoTempFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+	t.Setenv("TMP", tmpDir)
+	t.Setenv("TEMP", tmpDir)
+
+	host := model.Host{
+		Alias:    "demo",
+		HostName: "10.0.0.5",
+		User:     "root",
+	}
+	creds := AuthCredentials{
+		Password:   "s3cr3t",
+		Passphrase: "key-phrase",
+	}
+
+	if _, err := BuildCommandWithCredentials(context.Background(), host, creds); err != nil {
+		t.Fatalf("build command: %v", err)
+	}
+	if _, err := BuildSubsystemCommandWithCredentials(context.Background(), host, creds, "sftp"); err != nil {
+		t.Fatalf("build subsystem command: %v", err)
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("read temp dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected zero temp files, found %d", len(entries))
 	}
 }
