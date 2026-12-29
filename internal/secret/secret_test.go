@@ -3,6 +3,7 @@ package secret
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zalando/go-keyring"
@@ -163,4 +164,10 @@ func TestDeleteSecretNoopWhenKeyringUnavailable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// resetAvailable resets cached state so tests can re-probe.
+func resetAvailable() {
+	availableOnce = sync.Once{}
+	availableErr = nil
 }
