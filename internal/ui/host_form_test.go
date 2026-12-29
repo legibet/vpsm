@@ -33,13 +33,13 @@ func TestAddFormValidationAndValues(t *testing.T) {
 
 	t.Run("invalid port", func(t *testing.T) {
 		t.Parallel()
-		for _, port := range []string{"0", "-22", "abc"} {
+		for _, port := range []string{"0", "-22", "65536", "abc"} {
 			form := newAddForm()
 			form.inputs[fieldAlias].SetValue("web-01")
 			form.inputs[fieldHostName].SetValue("203.0.113.10")
 			form.inputs[fieldPort].SetValue(port)
-			if _, err := form.createValues(); err == nil || err.Error() != "port must be a positive number" {
-				t.Fatalf("port %q: expected 'port must be a positive number', got %v", port, err)
+			if _, err := form.createValues(); err == nil || err.Error() != "port must be between 1 and 65535" {
+				t.Fatalf("port %q: expected 'port must be between 1 and 65535', got %v", port, err)
 			}
 		}
 	})

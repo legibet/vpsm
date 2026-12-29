@@ -37,12 +37,12 @@ func EnsureManagedConfig(mainConfigPath, managedConfigPath string) error {
 			return fmt.Errorf("read ssh config: %w", err)
 		}
 		content = []byte(includeLine)
-		if err := os.WriteFile(mainConfigPath, content, 0o600); err != nil {
+		if err := writeFileAtomic(mainConfigPath, content, 0o600); err != nil {
 			return fmt.Errorf("write ssh config: %w", err)
 		}
 	} else if !hasManagedInclude(mainConfigPath, managedConfigPath, string(content)) {
 		content = append([]byte(includeLine+"\n"), content...)
-		if err := os.WriteFile(mainConfigPath, content, 0o600); err != nil {
+		if err := writeFileAtomic(mainConfigPath, content, 0o600); err != nil {
 			return fmt.Errorf("write ssh config: %w", err)
 		}
 	}
@@ -51,7 +51,7 @@ func EnsureManagedConfig(mainConfigPath, managedConfigPath string) error {
 		return fmt.Errorf("create managed ssh config dir: %w", err)
 	}
 	if _, err := os.Stat(managedConfigPath); os.IsNotExist(err) {
-		if err := os.WriteFile(managedConfigPath, []byte(managedHeader), 0o600); err != nil {
+		if err := writeFileAtomic(managedConfigPath, []byte(managedHeader), 0o600); err != nil {
 			return fmt.Errorf("write managed ssh config: %w", err)
 		}
 	} else if err != nil {
@@ -102,6 +102,10 @@ func ListManagedHosts(managedConfigPath string) ([]ImportedHost, error) {
 // ValidateAlias reports whether an SSH host alias can be written and parsed
 // safely by vpsm-managed config handling.
 func ValidateAlias(alias string) error {
+	if containsControlChar(alias) {
+		return fmt.Errorf("alias must not contain control characters")
+	}
+
 	alias = strings.TrimSpace(alias)
 	if alias == "" {
 		return fmt.Errorf("alias is required")
@@ -117,6 +121,71 @@ func ValidateAlias(alias string) error {
 			return fmt.Errorf("alias must not contain negation markers")
 		case r == '"' || r == '\'':
 			return fmt.Errorf("alias must not contain quotes")
+		case r == '#':
+			return fmt.Errorf("alias must not contain '#' characters")
+		}
+	}
+
+	return nil
+}
+
+// ValidatePort reports whether port is within the valid TCP port range (1 to 65535).
+func ValidatePort(port int) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535")
+	}
+	return nil
+}
+
+func containsControlChar(value string) bool {
+	return strings.ContainsFunc(value, unicode.IsControl)
+}
+
+func validateTextField(name, value string) error {
+	if containsControlChar(value) {
+		return fmt.Errorf("%s must not contain control characters", name)
+	}
+	return nil
+}
+
+func validateHostFields(host ImportedHost, overlay bool) error {
+	if err := ValidateAlias(host.Alias); err != nil {
+		return err
+	}
+	if !overlay && strings.TrimSpace(host.HostName) == "" {
+		return fmt.Errorf("host is required")
+	}
+	if host.Port != 0 {
+		if err := ValidatePort(host.Port); err != nil {
+			return err
+		}
+	}
+
+	fields := []struct {
+		name  string
+		value string
+	}{
+		{"display name", host.DisplayName},
+		{"host", host.HostName},
+		{"user", host.User},
+		{"identity file", host.IdentityFile},
+		{"proxy jump", host.ProxyJump},
+		{"proxy command", host.ProxyCommand},
+		{"forward agent", host.ForwardAgent},
+	}
+	for _, field := range fields {
+		if err := validateTextField(field.name, field.value); err != nil {
+			return err
+		}
+	}
+	for _, lf := range host.LocalForward {
+		if err := validateTextField("local forward", lf); err != nil {
+			return err
+		}
+	}
+	for _, rf := range host.RemoteForward {
+		if err := validateTextField("remote forward", rf); err != nil {
+			return err
 		}
 	}
 
@@ -124,14 +193,10 @@ func ValidateAlias(alias string) error {
 }
 
 func UpsertManagedHost(managedConfigPath string, host ImportedHost) error {
-	alias := strings.TrimSpace(host.Alias)
-	hostName := strings.TrimSpace(host.HostName)
-	if err := ValidateAlias(alias); err != nil {
+	if err := validateHostFields(host, false); err != nil {
 		return err
 	}
-	if hostName == "" {
-		return fmt.Errorf("host is required")
-	}
+	alias := strings.TrimSpace(host.Alias)
 
 	hosts, err := ListManagedHosts(managedConfigPath)
 	if err != nil {
@@ -156,10 +221,10 @@ func UpsertManagedHost(managedConfigPath string, host ImportedHost) error {
 // UpsertOverlay writes a partial override block for a system host.
 // Only non-zero fields are written; HostName is not required.
 func UpsertOverlay(managedConfigPath string, host ImportedHost) error {
-	alias := strings.TrimSpace(host.Alias)
-	if err := ValidateAlias(alias); err != nil {
+	if err := validateHostFields(host, true); err != nil {
 		return err
 	}
+	alias := strings.TrimSpace(host.Alias)
 	host.Overlay = true
 
 	hosts, err := ListManagedHosts(managedConfigPath)
@@ -223,7 +288,26 @@ func normalizeHost(managedConfigPath string, host ImportedHost) ImportedHost {
 	host.ProxyJump = strings.TrimSpace(host.ProxyJump)
 	host.ProxyCommand = strings.TrimSpace(host.ProxyCommand)
 	host.ForwardAgent = strings.TrimSpace(host.ForwardAgent)
+	host.LocalForward = normalizeForwardList(host.LocalForward)
+	host.RemoteForward = normalizeForwardList(host.RemoteForward)
 	return host
+}
+
+func normalizeForwardList(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			normalized = append(normalized, trimmed)
+		}
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
 }
 
 func writeManagedHosts(managedConfigPath string, hosts []ImportedHost) error {
@@ -249,9 +333,45 @@ func writeManagedHosts(managedConfigPath string, hosts []ImportedHost) error {
 		}
 	}
 
-	if err := os.WriteFile(managedConfigPath, []byte(b.String()), 0o600); err != nil {
+	if err := writeFileAtomic(managedConfigPath, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write managed ssh config: %w", err)
 	}
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 

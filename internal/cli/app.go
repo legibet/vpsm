@@ -17,6 +17,7 @@ import (
 	"vpsm/internal/inventory"
 	"vpsm/internal/secret"
 	"vpsm/internal/session"
+	"vpsm/internal/sshconfig"
 	"vpsm/internal/store"
 	"vpsm/internal/ui"
 )
@@ -315,6 +316,9 @@ func (a App) runAdd(args []string) error {
 	fs.BoolVar(&favorite, "favorite", false, "Mark as favorite")
 
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := sshconfig.ValidatePort(port); err != nil {
 		return err
 	}
 

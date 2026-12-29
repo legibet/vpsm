@@ -13,6 +13,7 @@ import (
 
 	"vpsm/internal/model"
 	"vpsm/internal/secret"
+	"vpsm/internal/sshconfig"
 )
 
 type CreateHostInput struct {
@@ -303,8 +304,11 @@ func (f *hostForm) createValues() (CreateHostInput, error) {
 	portValue := strings.TrimSpace(f.inputs[fieldPort].Value())
 	if portValue != "" {
 		parsed, err := strconv.Atoi(portValue)
-		if err != nil || parsed <= 0 {
-			return CreateHostInput{}, fmt.Errorf("port must be a positive number")
+		if err != nil {
+			return CreateHostInput{}, fmt.Errorf("port must be between 1 and 65535")
+		}
+		if err := sshconfig.ValidatePort(parsed); err != nil {
+			return CreateHostInput{}, err
 		}
 		port = parsed
 	}
