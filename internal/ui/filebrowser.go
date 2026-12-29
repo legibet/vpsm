@@ -624,7 +624,7 @@ func (m fileBrowserModel) updatePromptMode(msg tea.KeyPressMsg) (tea.Model, tea.
 		return m, nil
 	case "enter", "ctrl+s":
 		value := strings.TrimSpace(m.prompt.input.Value())
-		if err := validateBaseName(value); err != nil {
+		if err := filexfer.ValidateBaseName(value); err != nil {
 			m.setStatus(err.Error(), statusError)
 			return m, nil
 		}
@@ -864,6 +864,10 @@ func (m fileBrowserModel) prepareTransfer() (tea.Model, tea.Cmd) {
 		m.setStatus("Nothing to transfer", statusInfo)
 		return m, nil
 	}
+	if err := filexfer.ValidateBaseName(source.Name); err != nil {
+		m.setStatus(err.Error(), statusError)
+		return m, nil
+	}
 	targetSide := m.inactiveSide()
 	targetPath := joinPath(targetSide, m.pane(targetSide).cwd, source.Name)
 
@@ -981,20 +985,6 @@ func transferTickCmd() tea.Cmd {
 	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
 		return transferTickMsg{}
 	})
-}
-
-func validateBaseName(value string) error {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return errors.New("name is required")
-	}
-	if value == "." || value == ".." {
-		return errors.New("name must be a normal path segment")
-	}
-	if strings.ContainsRune(value, '/') || strings.ContainsRune(value, filepath.Separator) {
-		return errors.New("name must not contain path separators")
-	}
-	return nil
 }
 
 func joinPath(side browserSide, dir, name string) string {

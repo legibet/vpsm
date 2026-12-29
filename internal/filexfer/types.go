@@ -1,7 +1,9 @@
 package filexfer
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +31,21 @@ func EntryFromFileInfo(fullPath string, info os.FileInfo) Entry {
 		Size:     info.Size(),
 		ModTime:  info.ModTime(),
 	}
+}
+
+// ValidateBaseName reports whether name is a single path segment, so joining it
+// to a directory cannot leave that directory.
+func ValidateBaseName(name string) error {
+	if name == "" {
+		return errors.New("name is required")
+	}
+	if name == "." || name == ".." {
+		return errors.New("name must be a normal path segment")
+	}
+	if strings.ContainsRune(name, '/') || strings.ContainsRune(name, filepath.Separator) {
+		return errors.New("name must not contain path separators")
+	}
+	return nil
 }
 
 func ParentEntry(fullPath string) Entry {

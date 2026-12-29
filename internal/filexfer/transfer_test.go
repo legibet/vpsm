@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -134,6 +135,19 @@ func TestScanDownloadRecordsSymlinksAndPrunesExcludedDirs(t *testing.T) {
 	}
 	if got := planDsts(plan); !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected expanded plan paths: got %#v want %#v", got, want)
+	}
+}
+
+func TestScanDownloadRejectsNamesOutsideDestination(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"", ".", "..", "../evil"} {
+		s, _ := fakeRemoteScanner(map[string][]Entry{
+			"/remote/app": {{Name: name, Mode: 0o644}},
+		}, nil)
+		if _, err := s.scan(t.Context(), false, "/remote/app", "/local/app"); err == nil || !strings.Contains(err.Error(), "invalid entry") {
+			t.Errorf("name %q: expected invalid entry error, got %v", name, err)
+		}
 	}
 }
 

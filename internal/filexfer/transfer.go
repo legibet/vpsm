@@ -145,6 +145,11 @@ func (s scanner) walk(ctx context.Context, plan *TransferPlan, src, dst string, 
 	}
 
 	for _, entry := range entries {
+		// Names come from the server on download and must not escape dst.
+		if err := ValidateBaseName(entry.Name); err != nil {
+			return fmt.Errorf("invalid entry %q in %q: %w", entry.Name, src, err)
+		}
+
 		item := transferItem{
 			src:     s.srcJoin(src, entry.Name),
 			dst:     s.dstJoin(dst, entry.Name),
@@ -208,10 +213,14 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 		direction = "upload"
 	}
 
-	items := make([]transferItem, 0, len(plan.items))
+	// Create symlinks last so that no file in this transfer is written through one.
+	var items, symlinks []transferItem
 	state := &transferState{emit: progress}
 	for _, item := range plan.items {
-		if item.kind == itemSymlink && opts.SkipSymlinks {
+		if item.kind == itemSymlink {
+			if !opts.SkipSymlinks {
+				symlinks = append(symlinks, item)
+			}
 			continue
 		}
 		items = append(items, item)
@@ -220,6 +229,7 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 			state.progress.ItemsTotal++
 		}
 	}
+	items = append(items, symlinks...)
 	state.emitProgress()
 
 	for _, item := range items {
