@@ -113,6 +113,13 @@ type secretSnapshot struct {
 	ok    bool
 }
 
+// secretSnapshots captures password and passphrase state for rollback.
+type secretSnapshots struct {
+	password        secretSnapshot
+	passphrase      secretSnapshot
+	passwordTouched bool
+}
+
 type favoriteSnapshot struct {
 	exists   bool
 	favorite bool
@@ -131,11 +138,7 @@ func (s HostService) AddManagedHost(ctx context.Context, input AddManagedHostInp
 		return err
 	}
 
-	passwordState, err := loadSecretSnapshot(s.passwords, alias)
-	if err != nil {
-		return err
-	}
-	passphraseState, err := loadSecretSnapshot(s.passphrases, alias)
+	secrets, err := s.loadSecretSnapshots(alias, true, true)
 	if err != nil {
 		return err
 	}
@@ -148,8 +151,7 @@ func (s HostService) AddManagedHost(ctx context.Context, input AddManagedHostInp
 		}
 	}
 
-	host := sshconfig.ImportedHost{
-		Alias:         alias,
+	host := buildManagedHost(alias, UpdateManagedHostInput{
 		DisplayName:   input.DisplayName,
 		HostName:      input.HostName,
 		User:          input.User,
@@ -158,40 +160,30 @@ func (s HostService) AddManagedHost(ctx context.Context, input AddManagedHostInp
 		ProxyJump:     input.ProxyJump,
 		ProxyCommand:  input.ProxyCommand,
 		ForwardAgent:  input.ForwardAgent,
-		LocalForward:  splitForwardValue(input.LocalForward),
-		RemoteForward: splitForwardValue(input.RemoteForward),
-	}
+		LocalForward:  input.LocalForward,
+		RemoteForward: input.RemoteForward,
+	})
 	if err := s.managedHosts.Upsert(host); err != nil {
 		return err
 	}
 
-	if err := applyAddSecret(s.passwords, alias, input.Password); err != nil {
-		rollbackErr := restoreSecret(s.passwords, alias, passwordState)
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, managedHostSnapshot{}))
-		return withRollback(err, rollbackErr)
-	}
-
-	if err := applyAddSecret(s.passphrases, alias, input.Passphrase); err != nil {
-		rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
-		rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, managedHostSnapshot{}))
-		return withRollback(err, rollbackErr)
+	restoreHost := func() error { return s.restoreManagedHost(alias, managedHostSnapshot{}) }
+	applyPassword := func() error { return applyAddSecret(s.passwords, alias, input.Password) }
+	applyPassphrase := func() error { return applyAddSecret(s.passphrases, alias, input.Passphrase) }
+	if err := s.mutateSecretPair(alias, secrets, applyPassword, applyPassphrase, restoreHost); err != nil {
+		return err
 	}
 
 	if input.Favorite {
+		restorePassphrase := func() error { return restoreSecret(s.passphrases, alias, secrets.passphrase) }
+		restorePassword := func() error { return restoreSecret(s.passwords, alias, secrets.password) }
 		if err := s.metadata.EnsureHost(ctx, alias); err != nil {
-			rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
-			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-			rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, managedHostSnapshot{}))
-			return withRollback(err, rollbackErr)
+			return runRollback(err, restorePassphrase, restorePassword, restoreHost)
 		}
 
 		if _, err := s.metadata.SetFavorite(ctx, alias, true); err != nil {
-			rollbackErr := s.restoreFavorite(ctx, alias, favoriteState)
-			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passphrases, alias, passphraseState))
-			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-			rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, managedHostSnapshot{}))
-			return withRollback(err, rollbackErr)
+			restoreFav := func() error { return s.restoreFavorite(ctx, alias, favoriteState) }
+			return runRollback(err, restoreFav, restorePassphrase, restorePassword, restoreHost)
 		}
 	}
 
@@ -219,59 +211,17 @@ func (s HostService) updateManagedHostFields(alias string, input UpdateManagedHo
 		return err
 	}
 
-	passwordTouched := input.ClearPassword || strings.TrimSpace(input.Password) != ""
-	passwordState := secretSnapshot{}
-	if passwordTouched {
-		passwordState, err = loadSecretSnapshot(s.passwords, alias)
-		if err != nil {
-			return err
-		}
+	secrets, err := s.loadSecretSnapshots(alias, secretTouched(input.Password, input.ClearPassword), secretTouched(input.Passphrase, input.ClearPassphrase))
+	if err != nil {
+		return err
 	}
 
-	passphraseTouched := input.ClearPassphrase || strings.TrimSpace(input.Passphrase) != ""
-	passphraseState := secretSnapshot{}
-	if passphraseTouched {
-		passphraseState, err = loadSecretSnapshot(s.passphrases, alias)
-		if err != nil {
-			return err
-		}
-	}
-
-	nextHost := sshconfig.ImportedHost{
-		Alias:         alias,
-		DisplayName:   input.DisplayName,
-		HostName:      input.HostName,
-		User:          input.User,
-		Port:          input.Port,
-		IdentityFile:  input.IdentityFile,
-		ProxyJump:     input.ProxyJump,
-		ProxyCommand:  input.ProxyCommand,
-		ForwardAgent:  input.ForwardAgent,
-		LocalForward:  splitForwardValue(input.LocalForward),
-		RemoteForward: splitForwardValue(input.RemoteForward),
-	}
-	if err := s.managedHosts.Upsert(nextHost); err != nil {
+	if err := s.managedHosts.Upsert(buildManagedHost(alias, input)); err != nil {
 		return err
 	}
 
 	currentSnapshot := managedHostSnapshot{host: currentHost, ok: true}
-
-	if err := applyUpdatedSecret(s.passwords, alias, input.Password, input.ClearPassword); err != nil {
-		rollbackErr := restoreSecret(s.passwords, alias, passwordState)
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, currentSnapshot))
-		return withRollback(err, rollbackErr)
-	}
-
-	if err := applyUpdatedSecret(s.passphrases, alias, input.Passphrase, input.ClearPassphrase); err != nil {
-		rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
-		if passwordTouched {
-			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-		}
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, currentSnapshot))
-		return withRollback(err, rollbackErr)
-	}
-
-	return nil
+	return s.applyUpdatedSecrets(alias, input, secrets, func() error { return s.restoreManagedHost(alias, currentSnapshot) })
 }
 
 // renameManagedHost renames the host alias across SSH config, keychain, and metadata.
@@ -285,30 +235,13 @@ func (s HostService) renameManagedHost(ctx context.Context, oldAlias, newAlias s
 		return err
 	}
 
-	passwordState, err := loadSecretSnapshot(s.passwords, oldAlias)
-	if err != nil {
-		return err
-	}
-	passphraseState, err := loadSecretSnapshot(s.passphrases, oldAlias)
+	secrets, err := s.loadSecretSnapshots(oldAlias, true, true)
 	if err != nil {
 		return err
 	}
 
 	// Write new SSH config entry.
-	nextHost := sshconfig.ImportedHost{
-		Alias:         newAlias,
-		DisplayName:   input.DisplayName,
-		HostName:      input.HostName,
-		User:          input.User,
-		Port:          input.Port,
-		IdentityFile:  input.IdentityFile,
-		ProxyJump:     input.ProxyJump,
-		ProxyCommand:  input.ProxyCommand,
-		ForwardAgent:  input.ForwardAgent,
-		LocalForward:  splitForwardValue(input.LocalForward),
-		RemoteForward: splitForwardValue(input.RemoteForward),
-	}
-	if err := s.managedHosts.Upsert(nextHost); err != nil {
+	if err := s.managedHosts.Upsert(buildManagedHost(newAlias, input)); err != nil {
 		return err
 	}
 
@@ -319,7 +252,7 @@ func (s HostService) renameManagedHost(ctx context.Context, oldAlias, newAlias s
 	}
 
 	// Migrate keychain: apply new password rules, then migrate the stored secret.
-	if err := migrateSecret(s.passwords, oldAlias, newAlias, input.Password, input.ClearPassword, passwordState); err != nil {
+	if err := migrateSecret(s.passwords, oldAlias, newAlias, input.Password, input.ClearPassword, secrets.password); err != nil {
 		_ = s.managedHosts.Delete(newAlias)
 		_ = s.managedHosts.Upsert(currentHost)
 		_ = s.passwords.Delete(newAlias)
@@ -327,10 +260,10 @@ func (s HostService) renameManagedHost(ctx context.Context, oldAlias, newAlias s
 	}
 
 	// Migrate passphrase.
-	if err := migrateSecret(s.passphrases, oldAlias, newAlias, input.Passphrase, input.ClearPassphrase, passphraseState); err != nil {
+	if err := migrateSecret(s.passphrases, oldAlias, newAlias, input.Passphrase, input.ClearPassphrase, secrets.passphrase); err != nil {
 		_ = s.managedHosts.Delete(newAlias)
 		_ = s.managedHosts.Upsert(currentHost)
-		_ = restoreSecret(s.passwords, oldAlias, passwordState)
+		_ = restoreSecret(s.passwords, oldAlias, secrets.password)
 		_ = s.passwords.Delete(newAlias)
 		_ = s.passphrases.Delete(newAlias)
 		return err
@@ -340,9 +273,9 @@ func (s HostService) renameManagedHost(ctx context.Context, oldAlias, newAlias s
 	if err := s.metadata.RenameHost(ctx, oldAlias, newAlias); err != nil {
 		_ = s.managedHosts.Delete(newAlias)
 		_ = s.managedHosts.Upsert(currentHost)
-		_ = restoreSecret(s.passwords, oldAlias, passwordState)
+		_ = restoreSecret(s.passwords, oldAlias, secrets.password)
 		_ = s.passwords.Delete(newAlias)
-		_ = restoreSecret(s.passphrases, oldAlias, passphraseState)
+		_ = restoreSecret(s.passphrases, oldAlias, secrets.passphrase)
 		_ = s.passphrases.Delete(newAlias)
 		return err
 	}
@@ -379,11 +312,7 @@ func (s HostService) DeleteManagedHost(ctx context.Context, alias string) error 
 		return err
 	}
 
-	passwordState, err := loadSecretSnapshot(s.passwords, alias)
-	if err != nil {
-		return err
-	}
-	passphraseState, err := loadSecretSnapshot(s.passphrases, alias)
+	secrets, err := s.loadSecretSnapshots(alias, true, true)
 	if err != nil {
 		return err
 	}
@@ -393,22 +322,16 @@ func (s HostService) DeleteManagedHost(ctx context.Context, alias string) error 
 	if err := s.managedHosts.Delete(alias); err != nil {
 		return err
 	}
-	if err := s.passwords.Delete(alias); err != nil {
-		rollbackErr := restoreSecret(s.passwords, alias, passwordState)
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, currentSnapshot))
-		return withRollback(err, rollbackErr)
-	}
-	if err := s.passphrases.Delete(alias); err != nil {
-		rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
-		rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, currentSnapshot))
-		return withRollback(err, rollbackErr)
+	restoreHost := func() error { return s.restoreManagedHost(alias, currentSnapshot) }
+	delPassword := func() error { return s.passwords.Delete(alias) }
+	delPassphrase := func() error { return s.passphrases.Delete(alias) }
+	if err := s.mutateSecretPair(alias, secrets, delPassword, delPassphrase, restoreHost); err != nil {
+		return err
 	}
 	if err := s.metadata.DeleteMetadata(ctx, alias); err != nil {
-		rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
-		rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, currentSnapshot))
-		return withRollback(err, rollbackErr)
+		restorePassphrase := func() error { return restoreSecret(s.passphrases, alias, secrets.passphrase) }
+		restorePassword := func() error { return restoreSecret(s.passwords, alias, secrets.password) }
+		return runRollback(err, restorePassphrase, restorePassword, restoreHost)
 	}
 
 	return nil
@@ -432,22 +355,9 @@ func (s HostService) UpdateSystemHostOverlay(input UpdateManagedHostInput) error
 		return err
 	}
 
-	passwordTouched := input.ClearPassword || strings.TrimSpace(input.Password) != ""
-	var passwordState secretSnapshot
-	if passwordTouched {
-		passwordState, err = loadSecretSnapshot(s.passwords, alias)
-		if err != nil {
-			return err
-		}
-	}
-
-	passphraseTouched := input.ClearPassphrase || strings.TrimSpace(input.Passphrase) != ""
-	var passphraseState secretSnapshot
-	if passphraseTouched {
-		passphraseState, err = loadSecretSnapshot(s.passphrases, alias)
-		if err != nil {
-			return err
-		}
+	secrets, err := s.loadSecretSnapshots(alias, secretTouched(input.Password, input.ClearPassword), secretTouched(input.Passphrase, input.ClearPassphrase))
+	if err != nil {
+		return err
 	}
 
 	// Build overlay with only the fields that changed from the original system host.
@@ -477,39 +387,20 @@ func (s HostService) UpdateSystemHostOverlay(input UpdateManagedHostInput) error
 		overlay.ForwardAgent = input.ForwardAgent
 	}
 
-	overlayTouched := false
+	var restoreOverlay func() error
 	if hasOverlayFields(overlay) {
 		if err := s.managedHosts.UpsertOverlay(overlay); err != nil {
 			return err
 		}
-		overlayTouched = true
+		restoreOverlay = func() error { return s.restoreOverlay(alias, overlayState) }
 	} else if overlayState.ok {
 		if err := s.managedHosts.Delete(alias); err != nil {
 			return err
 		}
-		overlayTouched = true
+		restoreOverlay = func() error { return s.restoreOverlay(alias, overlayState) }
 	}
 
-	if err := applyUpdatedSecret(s.passwords, alias, input.Password, input.ClearPassword); err != nil {
-		rollbackErr := restoreSecret(s.passwords, alias, passwordState)
-		if overlayTouched {
-			rollbackErr = errors.Join(rollbackErr, s.restoreOverlay(alias, overlayState))
-		}
-		return withRollback(err, rollbackErr)
-	}
-
-	if err := applyUpdatedSecret(s.passphrases, alias, input.Passphrase, input.ClearPassphrase); err != nil {
-		rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
-		if passwordTouched {
-			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-		}
-		if overlayTouched {
-			rollbackErr = errors.Join(rollbackErr, s.restoreOverlay(alias, overlayState))
-		}
-		return withRollback(err, rollbackErr)
-	}
-
-	return nil
+	return s.applyUpdatedSecrets(alias, input, secrets, restoreOverlay)
 }
 
 // DeleteOverlay removes the overlay block for a system host from vpsm.conf.
@@ -612,6 +503,64 @@ func (s HostService) ensureManagedAliasAvailable(alias string) error {
 	return nil
 }
 
+func buildManagedHost(alias string, input UpdateManagedHostInput) sshconfig.ImportedHost {
+	return sshconfig.ImportedHost{
+		Alias:         alias,
+		DisplayName:   input.DisplayName,
+		HostName:      input.HostName,
+		User:          input.User,
+		Port:          input.Port,
+		IdentityFile:  input.IdentityFile,
+		ProxyJump:     input.ProxyJump,
+		ProxyCommand:  input.ProxyCommand,
+		ForwardAgent:  input.ForwardAgent,
+		LocalForward:  splitForwardValue(input.LocalForward),
+		RemoteForward: splitForwardValue(input.RemoteForward),
+	}
+}
+
+func secretTouched(value string, clearSecret bool) bool {
+	return clearSecret || strings.TrimSpace(value) != ""
+}
+
+// loadSecretSnapshots captures password and/or passphrase snapshots for rollback.
+func (s HostService) loadSecretSnapshots(alias string, includePassword, includePassphrase bool) (secretSnapshots, error) {
+	snapshots := secretSnapshots{passwordTouched: includePassword}
+	var err error
+	if includePassword {
+		if snapshots.password, err = loadSecretSnapshot(s.passwords, alias); err != nil {
+			return secretSnapshots{}, err
+		}
+	}
+	if includePassphrase {
+		if snapshots.passphrase, err = loadSecretSnapshot(s.passphrases, alias); err != nil {
+			return secretSnapshots{}, err
+		}
+	}
+	return snapshots, nil
+}
+
+func (s HostService) applyUpdatedSecrets(alias string, input UpdateManagedHostInput, snapshots secretSnapshots, baseUndo func() error) error {
+	applyPassword := func() error { return applyUpdatedSecret(s.passwords, alias, input.Password, input.ClearPassword) }
+	applyPassphrase := func() error { return applyUpdatedSecret(s.passphrases, alias, input.Passphrase, input.ClearPassphrase) }
+	return s.mutateSecretPair(alias, snapshots, applyPassword, applyPassphrase, baseUndo)
+}
+
+// mutateSecretPair applies password and passphrase mutations with LIFO rollback.
+func (s HostService) mutateSecretPair(alias string, snapshots secretSnapshots, applyPassword, applyPassphrase, baseUndo func() error) error {
+	if err := applyPassword(); err != nil {
+		return runRollback(err, func() error { return restoreSecret(s.passwords, alias, snapshots.password) }, baseUndo)
+	}
+	if err := applyPassphrase(); err != nil {
+		var undoPassword func() error
+		if snapshots.passwordTouched {
+			undoPassword = func() error { return restoreSecret(s.passwords, alias, snapshots.password) }
+		}
+		return runRollback(err, func() error { return restoreSecret(s.passphrases, alias, snapshots.passphrase) }, undoPassword, baseUndo)
+	}
+	return nil
+}
+
 // loadSecretSnapshot captures the current secret for rollback.
 func loadSecretSnapshot(store secretStore, alias string) (secretSnapshot, error) {
 	value, ok, err := store.GetIfExists(alias)
@@ -705,6 +654,16 @@ func hasOverlayFields(host sshconfig.ImportedHost) bool {
 		strings.TrimSpace(host.ProxyJump) != "" ||
 		strings.TrimSpace(host.ProxyCommand) != "" ||
 		strings.TrimSpace(host.ForwardAgent) != ""
+}
+
+func runRollback(err error, undoFns ...func() error) error {
+	var rollbackErr error
+	for _, undo := range undoFns {
+		if undo != nil {
+			rollbackErr = errors.Join(rollbackErr, undo())
+		}
+	}
+	return withRollback(err, rollbackErr)
 }
 
 func withRollback(err, rollbackErr error) error {
