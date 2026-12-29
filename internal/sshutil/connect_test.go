@@ -126,11 +126,15 @@ func TestBuildCommandWithCredentialsUsesAskpassForPassword(t *testing.T) {
 	}
 
 	hasAskpass := false
+	hasAskpassMode := false
 	hasPassword := false
 	hasPassphrase := false
 	for _, entry := range cmd.Env {
 		if len(entry) > len("SSH_ASKPASS=") && entry[:len("SSH_ASKPASS=")] == "SSH_ASKPASS=" {
 			hasAskpass = true
+		}
+		if entry == "VPSM_SSH_ASKPASS=1" {
+			hasAskpassMode = true
 		}
 		if entry == "VPSM_SSH_PASSWORD=s3cr3t" {
 			hasPassword = true
@@ -139,8 +143,8 @@ func TestBuildCommandWithCredentialsUsesAskpassForPassword(t *testing.T) {
 			hasPassphrase = true
 		}
 	}
-	if !hasAskpass || !hasPassword || !hasPassphrase {
-		t.Fatalf("expected askpass env with password and passphrase vars, got %#v", cmd.Env)
+	if !hasAskpass || !hasAskpassMode || !hasPassword || !hasPassphrase {
+		t.Fatalf("expected askpass env with mode, password and passphrase vars, got %#v", cmd.Env)
 	}
 }
 

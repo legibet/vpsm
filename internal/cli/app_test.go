@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -130,6 +132,46 @@ func TestBuildSetUpdateRejectsConflictingPasswordFlags(t *testing.T) {
 	}, []string{"--password", "secret", "--clear-password"})
 	if !errors.Is(err, errPasswordConflict) {
 		t.Fatalf("expected %v, got %v", errPasswordConflict, err)
+	}
+}
+
+func TestRunAnswersAskpassPrompts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VPSM_SSH_ASKPASS", "1")
+	t.Setenv("VPSM_SSH_PASSWORD", `p@ss !^&|%PATH%$HOME"'`)
+	t.Setenv("VPSM_SSH_PASSPHRASE", "key phrase")
+
+	tests := []struct {
+		prompt string
+		want   string
+	}{
+		{prompt: "user@host's password: ", want: `p@ss !^&|%PATH%$HOME"'` + "\n"},
+		{prompt: "Enter passphrase for key '/home/user/.ssh/id_ed25519': ", want: "key phrase\n"},
+		{prompt: "Passphrase for key: ", want: "key phrase\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.prompt, func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("create pipe: %v", err)
+			}
+			stdout := os.Stdout
+			os.Stdout = writer
+			runErr := Run([]string{tc.prompt})
+			os.Stdout = stdout
+			_ = writer.Close()
+
+			got, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("read stdout: %v", err)
+			}
+			if runErr != nil {
+				t.Fatalf("run askpass: %v", runErr)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("expected %q, got %q", tc.want, got)
+			}
+		})
 	}
 }
 

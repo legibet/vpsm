@@ -49,9 +49,9 @@ func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCred
 		return exec.CommandContext(ctx, "ssh", cmdArgs...), nil
 	}
 
-	askpassPath, err := ensureAskpassHelper()
+	askpassPath, err := os.Executable()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve vpsm binary for ssh askpass: %w", err)
 	}
 
 	cmdArgs = append([]string{"-o", "PreferredAuthentications=publickey,password,keyboard-interactive"}, cmdArgs...)
@@ -60,8 +60,9 @@ func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCred
 		"DISPLAY=vpsm:0",
 		"SSH_ASKPASS="+askpassPath,
 		"SSH_ASKPASS_REQUIRE=prefer",
-		"VPSM_SSH_PASSWORD="+creds.Password,
-		"VPSM_SSH_PASSPHRASE="+creds.Passphrase,
+		askpassModeEnv+"=1",
+		askpassPasswordEnv+"="+creds.Password,
+		askpassPassphraseEnv+"="+creds.Passphrase,
 	)
 	return cmd, nil
 }
