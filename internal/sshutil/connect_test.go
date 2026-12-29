@@ -207,4 +207,42 @@ func TestBuildSubsystemCommandWithCredentialsIncludesSubsystemRequest(t *testing
 	if got := cmd.Args[len(cmd.Args)-2:]; !reflect.DeepEqual(got, []string{"-s", "sftp"}) {
 		t.Fatalf("expected subsystem args at the end, got %#v", got)
 	}
+	if cmd.WaitDelay != 0 {
+		t.Fatalf("expected subsystem command to keep default WaitDelay, got %v", cmd.WaitDelay)
+	}
+}
+
+func TestBuildCommandWithCredentialsConfiguresGracefulCancel(t *testing.T) {
+	t.Parallel()
+
+	host := model.Host{
+		Alias:    "demo",
+		HostName: "10.0.0.5",
+		User:     "root",
+	}
+
+	cases := []struct {
+		name  string
+		creds AuthCredentials
+	}{
+		{name: "without credentials"},
+		{name: "with password", creds: AuthCredentials{Password: "s3cr3t"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd, err := BuildCommandWithCredentials(context.Background(), host, tc.creds)
+			if err != nil {
+				t.Fatalf("build command: %v", err)
+			}
+			if cmd.Cancel == nil {
+				t.Fatal("expected interactive command to configure Cancel")
+			}
+			if cmd.WaitDelay <= 0 {
+				t.Fatalf("expected positive WaitDelay for graceful cancel, got %v", cmd.WaitDelay)
+			}
+		})
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 
 	"vpsm/internal/filexfer"
@@ -51,6 +52,9 @@ func (s Service) Connect(ctx context.Context, alias string) error {
 			return err
 		}
 	}
+
+	restoreInterrupt := isolateInteractiveInterrupt()
+	defer restoreInterrupt()
 
 	cmd, err := sshutil.BuildCommandWithCredentials(ctx, host, creds)
 	if err != nil {
@@ -138,11 +142,27 @@ func loadCredentials(alias string) (sshutil.AuthCredentials, error) {
 	}, nil
 }
 
+// isolateInteractiveInterrupt detaches os.Interrupt from any active signal
+// context and catches it without setting SIG_IGN so the child ssh process
+// inherits default SIGINT handling from the foreground terminal.
+func isolateInteractiveInterrupt() func() {
+	signal.Reset(os.Interrupt)
+	discard := make(chan os.Signal, 1)
+	signal.Notify(discard, os.Interrupt)
+	return func() {
+		signal.Stop(discard)
+	}
+}
+
 func isUserInterruptError(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return true
 	}
 
 	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) && exitErr.ExitCode() == 130
+	if !errors.As(err, &exitErr) {
+		return false
+	}
+
+	return exitErr.ExitCode() == 130 || isInterruptExitError(exitErr)
 }
