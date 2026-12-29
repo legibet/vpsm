@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"vpsm/internal/filexfer"
 	"vpsm/internal/model"
@@ -59,9 +60,14 @@ func (s Service) Connect(ctx context.Context, alias string) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	// The default SIGKILL would stop ssh before it restores the terminal.
+	// Windows cannot send this signal, but the console delivers Ctrl+C to ssh.
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(os.Interrupt)
+	}
 
 	if err := cmd.Run(); err != nil {
-		if isUserInterruptError(err) {
+		if ctx.Err() != nil || isUserInterruptError(err) {
 			return nil
 		}
 		return fmt.Errorf("run ssh for %q: %w", alias, err)
@@ -138,11 +144,13 @@ func loadCredentials(alias string) (sshutil.AuthCredentials, error) {
 	}, nil
 }
 
+// isUserInterruptError reports whether ssh was ended by Ctrl+C, either directly
+// or through a remote shell that returned 130.
 func isUserInterruptError(err error) bool {
-	if errors.Is(err, context.Canceled) {
-		return true
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return false
 	}
-
-	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) && exitErr.ExitCode() == 130
+	status, ok := exitErr.Sys().(syscall.WaitStatus)
+	return exitErr.ExitCode() == 130 || (ok && status.Signaled() && status.Signal() == syscall.SIGINT)
 }
