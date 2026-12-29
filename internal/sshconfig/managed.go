@@ -89,14 +89,7 @@ func hasManagedInclude(mainConfigPath, managedConfigPath, content string) bool {
 }
 
 func ListManagedHosts(managedConfigPath string) ([]ImportedHost, error) {
-	hosts, err := ParsePath(managedConfigPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return hosts, nil
+	return ParsePath(managedConfigPath)
 }
 
 // ValidateAlias reports whether an SSH host alias can be written and parsed
@@ -160,7 +153,6 @@ func UpsertOverlay(managedConfigPath string, host ImportedHost) error {
 	if err := ValidateAlias(alias); err != nil {
 		return err
 	}
-	host.Overlay = true
 
 	hosts, err := ListManagedHosts(managedConfigPath)
 	if err != nil {
@@ -170,7 +162,6 @@ func UpsertOverlay(managedConfigPath string, host ImportedHost) error {
 	updated := false
 	for i := range hosts {
 		if hosts[i].Alias == alias {
-			host.Overlay = true
 			hosts[i] = normalizeOverlayHost(managedConfigPath, host)
 			updated = true
 			break

@@ -15,6 +15,7 @@ import (
 	"vpsm/internal/config"
 	"vpsm/internal/hosts"
 	"vpsm/internal/inventory"
+	"vpsm/internal/model"
 	"vpsm/internal/secret"
 	"vpsm/internal/session"
 	"vpsm/internal/sshutil"
@@ -31,6 +32,7 @@ type App struct {
 }
 
 func Run(args []string) error {
+	// ssh starts vpsm once per prompt, so answer before opening config or storage.
 	if sshutil.IsAskpassMode() {
 		return sshutil.RunAskpass(args, os.Stdout)
 	}
@@ -165,7 +167,7 @@ func (a App) runTUI() error {
 			_, err := a.store.ToggleFavorite(a.ctx, alias)
 			return err
 		},
-		RefreshHosts: func() ([]ui.HostItem, string, error) {
+		RefreshHosts: func() ([]model.Host, string, error) {
 			hostItems, err := a.inventory.List(a.ctx)
 			if err != nil {
 				return nil, "", err

@@ -282,8 +282,7 @@ func confirmUnknownHostKeyContext(ctx context.Context, host model.Host, stdin io
 		return nil
 	}
 
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
 		return nil
 	}
 

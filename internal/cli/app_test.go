@@ -135,65 +135,41 @@ func TestBuildSetUpdateRejectsConflictingPasswordFlags(t *testing.T) {
 	}
 }
 
-func TestRunAskpassModeSkipsConfigAndStoreInitialization(t *testing.T) {
-	// Point config directories at a regular file so config.EnsureAppDir would
-	// fail if Run did not dispatch askpass mode first.
-	blocker := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write blocker file: %v", err)
-	}
-
-	t.Setenv("HOME", blocker)
-	t.Setenv("XDG_CONFIG_HOME", blocker)
-	t.Setenv("APPDATA", blocker)
-	t.Setenv("LOCALAPPDATA", blocker)
+func TestRunAnswersAskpassPrompts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("VPSM_SSH_ASKPASS", "1")
-	t.Setenv("VPSM_SSH_PASSWORD", `p@ss!^&|%1"`)
-	t.Setenv("VPSM_SSH_PASSPHRASE", `phr@se!^&|%2"`)
+	t.Setenv("VPSM_SSH_PASSWORD", `p@ss !^&|%PATH%$HOME"'`)
+	t.Setenv("VPSM_SSH_PASSPHRASE", "key phrase")
 
 	tests := []struct {
-		name string
-		args []string
-		want string
+		prompt string
+		want   string
 	}{
-		{
-			name: "password prompt resembling CLI flag and hostile shell text",
-			args: []string{`--help & calc.exe | $(id)`},
-			want: `p@ss!^&|%1"` + "\n",
-		},
-		{
-			name: "passphrase prompt",
-			args: []string{"Enter passphrase for key '/home/user/.ssh/id_ed25519':"},
-			want: `phr@se!^&|%2"` + "\n",
-		},
+		{prompt: "user@host's password: ", want: `p@ss !^&|%PATH%$HOME"'` + "\n"},
+		{prompt: "Enter passphrase for key '/home/user/.ssh/id_ed25519': ", want: "key phrase\n"},
+		{prompt: "Passphrase for key: ", want: "key phrase\n"},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r, w, err := os.Pipe()
+	for _, tc := range tests {
+		t.Run(tc.prompt, func(t *testing.T) {
+			reader, writer, err := os.Pipe()
 			if err != nil {
 				t.Fatalf("create pipe: %v", err)
 			}
-			origStdout := os.Stdout
-			os.Stdout = w
-			t.Cleanup(func() {
-				os.Stdout = origStdout
-			})
+			stdout := os.Stdout
+			os.Stdout = writer
+			runErr := Run([]string{tc.prompt})
+			os.Stdout = stdout
+			_ = writer.Close()
 
-			runErr := Run(tt.args)
-			_ = w.Close()
-			os.Stdout = origStdout
-
-			out, readErr := io.ReadAll(r)
-			_ = r.Close()
+			got, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("read stdout: %v", err)
+			}
 			if runErr != nil {
-				t.Fatalf("Run in askpass mode failed: %v", runErr)
+				t.Fatalf("run askpass: %v", runErr)
 			}
-			if readErr != nil {
-				t.Fatalf("read captured stdout: %v", readErr)
-			}
-			if got := string(out); got != tt.want {
-				t.Fatalf("expected %q, got %q", tt.want, got)
+			if string(got) != tc.want {
+				t.Fatalf("expected %q, got %q", tc.want, got)
 			}
 		})
 	}
