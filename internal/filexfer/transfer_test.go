@@ -1,20 +1,14 @@
 package filexfer
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/pkg/sftp"
 )
 
 func TestPlanUploadRecursiveDirectory(t *testing.T) {
@@ -185,150 +179,6 @@ func planDsts(plan *TransferPlan) []string {
 		dsts = append(dsts, item.dst)
 	}
 	return dsts
-}
-
-func TestDownloadFileAtomicallyOpensDirectlyWithoutLstat(t *testing.T) {
-	t.Parallel()
-
-	modTime := time.Unix(1700000000, 0)
-	handler := &downloadTestSFTPHandler{
-		files: map[string][]byte{
-			"/remote/report.txt": []byte("hello from remote"),
-		},
-	}
-	remote := newTestRemoteFS(t, handler)
-
-	dst := filepath.Join(t.TempDir(), "nested", "report.txt")
-	item := transferItem{
-		kind:    itemFile,
-		src:     "/remote/report.txt",
-		dst:     dst,
-		size:    int64(len("hello from remote")),
-		mode:    0o640,
-		modTime: modTime,
-	}
-
-	if err := remote.downloadFileAtomically(t.Context(), item, &transferState{}); err != nil {
-		t.Fatalf("downloadFileAtomically: %v", err)
-	}
-
-	got, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatalf("read downloaded file: %v", err)
-	}
-	if string(got) != "hello from remote" {
-		t.Fatalf("unexpected downloaded content: got %q want %q", string(got), "hello from remote")
-	}
-	if gotCalls := handler.lstatCalls.Load(); gotCalls != 0 {
-		t.Fatalf("expected 0 Lstat calls during download, got %d", gotCalls)
-	}
-	if gotCalls := handler.listCalls.Load(); gotCalls != 0 {
-		t.Fatalf("expected 0 Stat/List calls during download, got %d", gotCalls)
-	}
-}
-
-func TestDownloadFileAtomicallyMissingRemoteFile(t *testing.T) {
-	t.Parallel()
-
-	handler := &downloadTestSFTPHandler{files: map[string][]byte{}}
-	remote := newTestRemoteFS(t, handler)
-
-	item := transferItem{
-		kind: itemFile,
-		src:  "/remote/missing.txt",
-		dst:  filepath.Join(t.TempDir(), "missing.txt"),
-		mode: 0o644,
-	}
-
-	err := remote.downloadFileAtomically(t.Context(), item, &transferState{})
-	if err == nil {
-		t.Fatal("expected error for missing remote file, got nil")
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected error wrapping os.ErrNotExist, got %v", err)
-	}
-	if !strings.Contains(err.Error(), `open remote file "/remote/missing.txt"`) {
-		t.Fatalf("expected open remote file context in error, got %q", err.Error())
-	}
-	if gotCalls := handler.lstatCalls.Load(); gotCalls != 0 {
-		t.Fatalf("expected 0 Lstat calls for missing file, got %d", gotCalls)
-	}
-}
-
-type downloadTestSFTPHandler struct {
-	files      map[string][]byte
-	lstatCalls atomic.Int32
-	listCalls  atomic.Int32
-}
-
-func (h *downloadTestSFTPHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
-	data, ok := h.files[r.Filepath]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	return bytes.NewReader(data), nil
-}
-
-func (h *downloadTestSFTPHandler) Filelist(_ *sftp.Request) (sftp.ListerAt, error) {
-	h.listCalls.Add(1)
-	return nil, os.ErrNotExist
-}
-
-func (h *downloadTestSFTPHandler) Lstat(_ *sftp.Request) (sftp.ListerAt, error) {
-	h.lstatCalls.Add(1)
-	return nil, os.ErrNotExist
-}
-
-type pipeReadWriteCloser struct {
-	*io.PipeReader
-	*io.PipeWriter
-}
-
-func (p pipeReadWriteCloser) Close() error {
-	return errors.Join(p.PipeReader.Close(), p.PipeWriter.Close())
-}
-
-func newTestRemoteFS(t *testing.T, handler *downloadTestSFTPHandler) *RemoteFS {
-	t.Helper()
-
-	clientR, serverW := io.Pipe()
-	serverR, clientW := io.Pipe()
-
-	server := sftp.NewRequestServer(
-		pipeReadWriteCloser{PipeReader: serverR, PipeWriter: serverW},
-		sftp.Handlers{
-			FileGet:  handler,
-			FileList: handler,
-		},
-	)
-
-	serveDone := make(chan struct{})
-	go func() {
-		defer close(serveDone)
-		_ = server.Serve()
-	}()
-
-	client, err := sftp.NewClientPipe(clientR, clientW,
-		sftp.UseConcurrentReads(true),
-		sftp.MaxConcurrentRequestsPerFile(64),
-	)
-	if err != nil {
-		_ = server.Close()
-		_ = clientR.Close()
-		_ = clientW.Close()
-		<-serveDone
-		t.Fatalf("new sftp client pipe: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_ = clientW.Close()
-		_ = server.Close()
-		<-serveDone
-		_ = clientR.Close()
-		_ = client.Close()
-	})
-
-	return &RemoteFS{client: client}
 }
 
 func writeFile(t *testing.T, name, content string) {

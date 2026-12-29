@@ -162,12 +162,6 @@ func keyringUnavailableError(err error) error {
 	return fmt.Errorf("%w: %s", ErrKeyringUnavailable, message)
 }
 
-// resetAvailable resets cached state so tests can re-probe.
-func resetAvailable() {
-	availableOnce = sync.Once{}
-	availableErr = nil
-}
-
 var (
 	passwordCred   = keychainCredential{service: config.AppName + ".ssh-password", name: "password"}
 	passphraseCred = keychainCredential{service: config.AppName + ".ssh-passphrase", name: "passphrase"}
