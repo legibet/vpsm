@@ -383,3 +383,76 @@ func TestUpsertManagedHostRejectsInvalidAlias(t *testing.T) {
 		t.Fatalf("expected no managed hosts, got %d", len(hosts))
 	}
 }
+
+func TestListManagedHostsMissingFileReturnsEmpty(t *testing.T) {
+	t.Parallel()
+
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist.conf")
+	hosts, err := ListManagedHosts(missingPath)
+	if err != nil {
+		t.Fatalf("list managed hosts on missing file: %v", err)
+	}
+	if len(hosts) != 0 {
+		t.Fatalf("expected no managed hosts for missing file, got %+v", hosts)
+	}
+}
+
+func TestUpsertOverlayUpdatesExistingEntry(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), ".ssh")
+	mainPath := filepath.Join(sshDir, "config")
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+	if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+
+	if err := UpsertOverlay(managedPath, ImportedHost{
+		Alias: "prod-box",
+		User:  "initial",
+		Port:  2222,
+	}); err != nil {
+		t.Fatalf("initial upsert overlay: %v", err)
+	}
+
+	if err := UpsertOverlay(managedPath, ImportedHost{
+		Alias:   "prod-box",
+		User:    "updated",
+		Port:    2200,
+		Overlay: false,
+	}); err != nil {
+		t.Fatalf("update upsert overlay: %v", err)
+	}
+
+	hosts, err := ListManagedHosts(managedPath)
+	if err != nil {
+		t.Fatalf("list managed hosts: %v", err)
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("expected 1 host after update, got %d", len(hosts))
+	}
+	if !hosts[0].Overlay {
+		t.Fatal("expected Overlay flag to remain true after update")
+	}
+	if hosts[0].User != "updated" {
+		t.Fatalf("expected User %q, got %q", "updated", hosts[0].User)
+	}
+	if hosts[0].Port != 2200 {
+		t.Fatalf("expected Port %d, got %d", 2200, hosts[0].Port)
+	}
+
+	content, err := os.ReadFile(managedPath)
+	if err != nil {
+		t.Fatalf("read managed config: %v", err)
+	}
+	text := string(content)
+	if strings.Count(text, "Host prod-box") != 1 {
+		t.Fatalf("expected single Host prod-box block, got %q", text)
+	}
+	if !strings.Contains(text, "# vpsm-overlay") {
+		t.Fatalf("expected overlay comment, got %q", text)
+	}
+	if strings.Contains(text, "User initial") {
+		t.Fatalf("expected previous User directive to be replaced, got %q", text)
+	}
+}
