@@ -93,22 +93,22 @@ func (a App) run(args []string) error {
 		if len(args) < 2 {
 			return errors.New("usage: vpsm set-password <alias> [--value ...]")
 		}
-		return a.runSetPassword(args[1], args[2:])
+		return a.runSetSecret(args[1], args[2:], "set-password", "Password", secret.SetPassword)
 	case "clear-password":
 		if len(args) < 2 {
 			return errors.New("usage: vpsm clear-password <alias>")
 		}
-		return a.runClearPassword(args[1])
+		return a.runClearSecret(args[1], "password", secret.DeletePassword)
 	case "set-passphrase":
 		if len(args) < 2 {
 			return errors.New("usage: vpsm set-passphrase <alias> [--value ...]")
 		}
-		return a.runSetPassphrase(args[1], args[2:])
+		return a.runSetSecret(args[1], args[2:], "set-passphrase", "Passphrase", secret.SetPassphrase)
 	case "clear-passphrase":
 		if len(args) < 2 {
 			return errors.New("usage: vpsm clear-passphrase <alias>")
 		}
-		return a.runClearPassphrase(args[1])
+		return a.runClearSecret(args[1], "passphrase", secret.DeletePassphrase)
 	case "delete":
 		if len(args) < 2 {
 			return errors.New("usage: vpsm delete <alias>")
@@ -372,23 +372,7 @@ func (a App) runSet(alias string, args []string) error {
 	return a.runShow(plan.effectiveAlias, nil)
 }
 
-func (a App) runSetPassword(alias string, args []string) error {
-	return a.runSetSecret(alias, args, "set-password", "Password", promptPassword, secret.SetPassword)
-}
-
-func (a App) runClearPassword(alias string) error {
-	return a.runClearSecret(alias, "password", secret.DeletePassword)
-}
-
-func (a App) runSetPassphrase(alias string, args []string) error {
-	return a.runSetSecret(alias, args, "set-passphrase", "Passphrase", promptPassphrase, secret.SetPassphrase)
-}
-
-func (a App) runClearPassphrase(alias string) error {
-	return a.runClearSecret(alias, "passphrase", secret.DeletePassphrase)
-}
-
-func (a App) runSetSecret(alias string, args []string, commandName, label string, prompt func(string) (string, error), set func(string, string) error) error {
+func (a App) runSetSecret(alias string, args []string, commandName, label string, set func(string, string) error) error {
 	if err := secret.AvailableError(); err != nil {
 		return err
 	}
@@ -408,7 +392,7 @@ func (a App) runSetSecret(alias string, args []string, commandName, label string
 
 	if value == "" {
 		var err error
-		value, err = prompt(alias)
+		value, err = promptSecret(alias, label)
 		if err != nil {
 			return err
 		}
