@@ -303,8 +303,8 @@ func (f *hostForm) createValues() (CreateHostInput, error) {
 	portValue := strings.TrimSpace(f.inputs[fieldPort].Value())
 	if portValue != "" {
 		parsed, err := strconv.Atoi(portValue)
-		if err != nil || parsed <= 0 {
-			return CreateHostInput{}, fmt.Errorf("port must be a positive number")
+		if err != nil || parsed < 1 || parsed > 65535 {
+			return CreateHostInput{}, fmt.Errorf("port must be between 1 and 65535")
 		}
 		port = parsed
 	}

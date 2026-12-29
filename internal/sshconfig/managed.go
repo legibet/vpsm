@@ -99,6 +99,9 @@ func ValidateAlias(alias string) error {
 	if alias == "" {
 		return fmt.Errorf("alias is required")
 	}
+	if strings.HasPrefix(alias, "-") {
+		return fmt.Errorf("alias must not start with '-'")
+	}
 
 	for _, r := range alias {
 		switch {
@@ -110,19 +113,43 @@ func ValidateAlias(alias string) error {
 			return fmt.Errorf("alias must not contain negation markers")
 		case r == '"' || r == '\'':
 			return fmt.Errorf("alias must not contain quotes")
+		case r == '#':
+			return fmt.Errorf("alias must not contain '#'")
 		}
 	}
 
 	return nil
 }
 
-func UpsertManagedHost(managedConfigPath string, host ImportedHost) error {
-	alias := strings.TrimSpace(host.Alias)
-	hostName := strings.TrimSpace(host.HostName)
-	if err := ValidateAlias(alias); err != nil {
+// validateHost rejects values that would corrupt the managed config, such as
+// line breaks that turn part of a value into a separate directive.
+func validateHost(host ImportedHost) error {
+	if err := ValidateAlias(host.Alias); err != nil {
 		return err
 	}
-	if hostName == "" {
+	// 0 means unset.
+	if host.Port < 0 || host.Port > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535")
+	}
+	values := slices.Concat(
+		[]string{host.HostName, host.User, host.IdentityFile, host.ProxyJump, host.ProxyCommand, host.ForwardAgent},
+		host.LocalForward,
+		host.RemoteForward,
+	)
+	for _, value := range values {
+		if strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("host value %q must not contain line breaks", value)
+		}
+	}
+	return nil
+}
+
+func UpsertManagedHost(managedConfigPath string, host ImportedHost) error {
+	alias := strings.TrimSpace(host.Alias)
+	if err := validateHost(host); err != nil {
+		return err
+	}
+	if strings.TrimSpace(host.HostName) == "" {
 		return fmt.Errorf("host is required")
 	}
 
@@ -150,7 +177,7 @@ func UpsertManagedHost(managedConfigPath string, host ImportedHost) error {
 // Only non-zero fields are written; HostName is not required.
 func UpsertOverlay(managedConfigPath string, host ImportedHost) error {
 	alias := strings.TrimSpace(host.Alias)
-	if err := ValidateAlias(alias); err != nil {
+	if err := validateHost(host); err != nil {
 		return err
 	}
 

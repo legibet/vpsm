@@ -40,7 +40,7 @@ Guidance for coding agents working in this repository. Keep this file current wh
 - `vpsm` owns `~/.ssh/vpsm.conf`; user SSH config changes are limited to ensuring the managed include exists.
 - Editing a system host writes a partial overlay in `~/.ssh/vpsm.conf`; overlay diffs are computed against the original system config with `vpsm.conf` excluded, and overlay deletion reveals the original system host values again.
 - `LocalForward` and `RemoteForward` stay out of system-host overlays because OpenSSH accumulates those directives.
-- Managed aliases are safe single SSH tokens: no whitespace, wildcards, negation markers, or quotes.
+- Managed aliases are safe single SSH tokens: no whitespace, wildcards, negation markers, quotes, `#`, or leading `-`.
 
 ### SSH And File Transfer
 

@@ -357,7 +357,7 @@ func TestOverlayCoexistsWithFullManagedHost(t *testing.T) {
 	}
 }
 
-func TestUpsertManagedHostRejectsInvalidAlias(t *testing.T) {
+func TestUpsertManagedHostRejectsInvalidValues(t *testing.T) {
 	t.Parallel()
 
 	sshDir := filepath.Join(t.TempDir(), ".ssh")
@@ -367,12 +367,23 @@ func TestUpsertManagedHostRejectsInvalidAlias(t *testing.T) {
 		t.Fatalf("ensure managed config: %v", err)
 	}
 
-	err := UpsertManagedHost(managedPath, ImportedHost{
-		Alias:    "bad alias",
-		HostName: "203.0.113.10",
-	})
-	if err == nil {
-		t.Fatal("expected invalid alias error")
+	tests := []struct {
+		host    ImportedHost
+		wantErr string
+	}{
+		{ImportedHost{Alias: "bad alias", HostName: "203.0.113.10"}, "whitespace"},
+		{ImportedHost{Alias: "prod#1", HostName: "203.0.113.10"}, "'#'"},
+		{ImportedHost{Alias: "-prod", HostName: "203.0.113.10"}, "start with '-'"},
+		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", Port: -1}, "between 1 and 65535"},
+		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", Port: 65536}, "between 1 and 65535"},
+		{ImportedHost{Alias: "prod", HostName: "203.0.113.10\nProxyCommand id"}, "line breaks"},
+		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", LocalForward: []string{"8080 localhost:80\nProxyCommand id"}}, "line breaks"},
+	}
+	for _, tc := range tests {
+		err := UpsertManagedHost(managedPath, tc.host)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("host %+v: expected error containing %q, got %v", tc.host, tc.wantErr, err)
+		}
 	}
 
 	hosts, err := ListManagedHosts(managedPath)
