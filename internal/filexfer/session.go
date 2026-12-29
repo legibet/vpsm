@@ -125,11 +125,7 @@ func (f *RemoteFS) listDir(ctx context.Context, dirPath string) ([]Entry, error)
 
 	entries := make([]Entry, 0, len(items))
 	for _, item := range items {
-		name := item.Name()
-		if err := ValidateEntryName(name); err != nil {
-			return nil, fmt.Errorf("read remote directory %q: %w", dirPath, err)
-		}
-		entries = append(entries, EntryFromFileInfo(path.Join(dirPath, name), item))
+		entries = append(entries, EntryFromFileInfo(path.Join(dirPath, item.Name()), item))
 	}
 	return entries, nil
 }

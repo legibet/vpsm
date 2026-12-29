@@ -624,7 +624,7 @@ func (m fileBrowserModel) updatePromptMode(msg tea.KeyPressMsg) (tea.Model, tea.
 		return m, nil
 	case "enter", "ctrl+s":
 		value := strings.TrimSpace(m.prompt.input.Value())
-		if err := filexfer.ValidateEntryName(value); err != nil {
+		if err := filexfer.ValidateBaseName(value); err != nil {
 			m.setStatus(err.Error(), statusError)
 			return m, nil
 		}
@@ -864,7 +864,7 @@ func (m fileBrowserModel) prepareTransfer() (tea.Model, tea.Cmd) {
 		m.setStatus("Nothing to transfer", statusInfo)
 		return m, nil
 	}
-	if err := filexfer.ValidateEntryName(source.Name); err != nil {
+	if err := filexfer.ValidateBaseName(source.Name); err != nil {
 		m.setStatus(err.Error(), statusError)
 		return m, nil
 	}

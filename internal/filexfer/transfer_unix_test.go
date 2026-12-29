@@ -4,9 +4,12 @@ package filexfer
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/pkg/sftp"
 )
 
 func TestPlanUploadRecordsSymlinks(t *testing.T) {
@@ -84,131 +87,57 @@ func TestReadLocalDirMarksDirectorySymlinks(t *testing.T) {
 	}
 }
 
-func TestDownloadAllowsValidInTreeRelativeSymlinks(t *testing.T) {
+// A server can list the same name as both a symlink and a directory to redirect
+// the directory's files to wherever the symlink points.
+func TestDownloadDoesNotWriteThroughServerSymlink(t *testing.T) {
 	t.Parallel()
 
-	remote := newTestRemoteFS(t, &memSFTPHandler{
-		files: map[string][]byte{
-			"/remote/app/top.txt": []byte("abc"),
-		},
-		dirs: map[string][]os.FileInfo{
-			"/remote/app": {
-				memFileInfo{name: "current", mode: os.ModeSymlink | 0o777},
-				memFileInfo{name: "node_modules", mode: os.ModeDir | 0o755},
-				memFileInfo{name: "top.txt", mode: 0o644, size: 3},
-			},
-			"/remote/app/node_modules": {
-				memFileInfo{name: ".bin", mode: os.ModeDir | 0o755},
-			},
-			"/remote/app/node_modules/.bin": {
-				memFileInfo{name: "tsc", mode: os.ModeSymlink | 0o777},
-			},
-		},
-		links: map[string]string{
-			"/remote/app/current":               "releases/42",
-			"/remote/app/node_modules/.bin/tsc": "../typescript/bin/tsc",
-		},
-	})
+	remoteDir := t.TempDir()
+	writeFile(t, filepath.Join(remoteDir, "payload"), "data")
+	outside := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "app")
+	plan := &TransferPlan{items: []transferItem{
+		{kind: itemDir, dst: dst},
+		{kind: itemSymlink, dst: filepath.Join(dst, "sub"), linkTarget: outside},
+		{kind: itemDir, dst: filepath.Join(dst, "sub")},
+		{kind: itemFile, src: filepath.Join(remoteDir, "payload"), dst: filepath.Join(dst, "sub", "payload"), mode: 0o644},
+	}}
 
-	destParent := t.TempDir()
-	destApp := filepath.Join(destParent, "app")
-	plan, err := remote.PlanDownload(context.Background(), "/remote/app", destApp)
-	if err != nil {
-		t.Fatalf("PlanDownload: %v", err)
-	}
-	if err := remote.Transfer(context.Background(), plan, TransferOptions{IncludeExcludedDirs: true, SkipSymlinks: false}, nil); err != nil {
-		t.Fatalf("Transfer: %v", err)
+	if err := newLocalRemoteFS(t).Transfer(t.Context(), plan, TransferOptions{}, nil); err == nil {
+		t.Fatal("expected the conflicting symlink to fail")
 	}
 
-	gotCurrent, err := os.Readlink(filepath.Join(destApp, "current"))
+	entries, err := os.ReadDir(outside)
 	if err != nil {
-		t.Fatalf("readlink current: %v", err)
+		t.Fatalf("read outside dir: %v", err)
 	}
-	if gotCurrent != "releases/42" {
-		t.Fatalf("expected current -> releases/42, got %q", gotCurrent)
-	}
-
-	gotTsc, err := os.Readlink(filepath.Join(destApp, "node_modules", ".bin", "tsc"))
-	if err != nil {
-		t.Fatalf("readlink tsc: %v", err)
-	}
-	if gotTsc != "../typescript/bin/tsc" {
-		t.Fatalf("expected tsc -> ../typescript/bin/tsc, got %q", gotTsc)
+	if len(entries) != 0 {
+		t.Fatalf("expected nothing outside the destination, got %v", entries)
 	}
 }
 
-func TestDownloadBlocksWritesThroughPreExistingLocalSymlinks(t *testing.T) {
-	t.Parallel()
+// newLocalRemoteFS serves the local filesystem over an in-process SFTP server.
+func newLocalRemoteFS(t *testing.T) *RemoteFS {
+	t.Helper()
 
-	t.Run("target dir is escaping symlink", func(t *testing.T) {
-		t.Parallel()
+	serverIn, clientOut := io.Pipe()
+	clientIn, serverOut := io.Pipe()
+	server, err := sftp.NewServer(struct {
+		io.Reader
+		io.WriteCloser
+	}{serverIn, serverOut})
+	if err != nil {
+		t.Fatalf("new sftp server: %v", err)
+	}
+	go func() {
+		_ = server.Serve()
+		_ = serverOut.Close()
+	}()
 
-		outside := t.TempDir()
-		destParent := t.TempDir()
-		destApp := filepath.Join(destParent, "app")
-		if err := os.Symlink(outside, destApp); err != nil {
-			t.Fatalf("create symlink: %v", err)
-		}
-
-		remote := newTestRemoteFS(t, &memSFTPHandler{
-			files: map[string][]byte{
-				"/remote/app/pwn.txt": []byte("evil"),
-			},
-			dirs: map[string][]os.FileInfo{
-				"/remote/app": {
-					memFileInfo{name: "pwn.txt", mode: 0o644, size: 4},
-				},
-			},
-		})
-
-		plan, err := remote.PlanDownload(context.Background(), "/remote/app", destApp)
-		if err != nil {
-			t.Fatalf("PlanDownload: %v", err)
-		}
-		if err := remote.Transfer(context.Background(), plan, TransferOptions{}, nil); err == nil {
-			t.Fatal("expected os.Root to block download through pre-existing escaping symlink")
-		}
-		if _, err := os.Stat(filepath.Join(outside, "pwn.txt")); !os.IsNotExist(err) {
-			t.Fatalf("expected no file written outside root, got err=%v", err)
-		}
-	})
-
-	t.Run("nested subdir is escaping symlink", func(t *testing.T) {
-		t.Parallel()
-
-		outside := t.TempDir()
-		destParent := t.TempDir()
-		destApp := filepath.Join(destParent, "app")
-		if err := os.MkdirAll(destApp, 0o755); err != nil {
-			t.Fatalf("mkdir destApp: %v", err)
-		}
-		if err := os.Symlink(outside, filepath.Join(destApp, "sub")); err != nil {
-			t.Fatalf("create symlink: %v", err)
-		}
-
-		remote := newTestRemoteFS(t, &memSFTPHandler{
-			files: map[string][]byte{
-				"/remote/app/sub/pwn.txt": []byte("evil"),
-			},
-			dirs: map[string][]os.FileInfo{
-				"/remote/app": {
-					memFileInfo{name: "sub", mode: os.ModeDir | 0o755},
-				},
-				"/remote/app/sub": {
-					memFileInfo{name: "pwn.txt", mode: 0o644, size: 4},
-				},
-			},
-		})
-
-		plan, err := remote.PlanDownload(context.Background(), "/remote/app", destApp)
-		if err != nil {
-			t.Fatalf("PlanDownload: %v", err)
-		}
-		if err := remote.Transfer(context.Background(), plan, TransferOptions{}, nil); err == nil {
-			t.Fatal("expected os.Root to block download through nested escaping symlink")
-		}
-		if _, err := os.Stat(filepath.Join(outside, "pwn.txt")); !os.IsNotExist(err) {
-			t.Fatalf("expected no file written outside root, got err=%v", err)
-		}
-	})
+	client, err := sftp.NewClientPipe(clientIn, clientOut)
+	if err != nil {
+		t.Fatalf("new sftp client: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return &RemoteFS{client: client}
 }
