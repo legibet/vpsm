@@ -6,7 +6,7 @@ Guidance for coding agents working in this repository. Keep this file current wh
 
 ## Stack
 
-- Go `1.26`; binary name `vpsm`.
+- Go `1.27`; binary name `vpsm`.
 - TUI: `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`.
 - SQLite metadata uses `modernc.org/sqlite`.
 - Secrets use system keychain via `github.com/zalando/go-keyring`; keyring absence is a supported state.

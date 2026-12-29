@@ -51,23 +51,17 @@ func (s Service) List(ctx context.Context) ([]model.Host, error) {
 		return nil, err
 	}
 
-	seen := make(map[string]struct{}, len(state.managedHosts)+len(state.allHosts))
 	hosts := make([]model.Host, 0, len(state.managedHosts)+len(state.allHosts))
 
 	for _, managedHost := range state.managedHosts {
-		seen[managedHost.Alias] = struct{}{}
-
-		host, ok := state.buildHost(managedHost.Alias)
-		if !ok {
-			continue
-		}
+		host := state.buildManagedHost(managedHost)
 		s.hydrateMetadata(&host, state.metadataByAlias)
 		s.hydrateSecretStatus(&host)
 		hosts = append(hosts, host)
 	}
 
 	for _, systemHost := range state.allHosts {
-		if _, exists := seen[systemHost.Alias]; exists {
+		if _, managed := state.managedByAlias[systemHost.Alias]; managed {
 			continue
 		}
 
@@ -172,18 +166,8 @@ func (s Service) loadState(ctx context.Context) (inventoryState, error) {
 }
 
 func (s inventoryState) buildHost(alias string) (model.Host, bool) {
-	managedHost, managed := s.managedByAlias[alias]
-	if managed {
-		if managedHost.Overlay {
-			merged, ok := s.allByAlias[alias]
-			if !ok {
-				merged = managedHost
-			}
-			host := importedToModel(merged, false)
-			host.HasOverride = true
-			return host, true
-		}
-		return importedToModel(managedHost, true), true
+	if managedHost, managed := s.managedByAlias[alias]; managed {
+		return s.buildManagedHost(managedHost), true
 	}
 
 	systemHost, ok := s.allByAlias[alias]
@@ -192,6 +176,19 @@ func (s inventoryState) buildHost(alias string) (model.Host, bool) {
 	}
 
 	return importedToModel(systemHost, false), true
+}
+
+func (s inventoryState) buildManagedHost(managedHost sshconfig.ImportedHost) model.Host {
+	if managedHost.Overlay {
+		merged, ok := s.allByAlias[managedHost.Alias]
+		if !ok {
+			merged = managedHost
+		}
+		host := importedToModel(merged, false)
+		host.HasOverride = true
+		return host
+	}
+	return importedToModel(managedHost, true)
 }
 
 func importedToModel(input sshconfig.ImportedHost, managed bool) model.Host {

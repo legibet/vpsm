@@ -192,12 +192,10 @@ func (p *parser) parseFile(path string) error {
 		case "host":
 			flush()
 			current = hostBlock{
-				aliases: parseValues(value),
-				parsedHost: parsedHost{
-					displayName: pendingDisplayName,
-					source:      absolutePath,
-					overlay:     pendingOverlay,
-				},
+				aliases:     parseValues(value),
+				displayName: pendingDisplayName,
+				source:      absolutePath,
+				overlay:     pendingOverlay,
 			}
 			pendingDisplayName = ""
 			pendingOverlay = false
