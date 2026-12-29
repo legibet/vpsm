@@ -54,14 +54,6 @@ func compactAuthLabel(host model.Host) string {
 	return strings.Join(parts, "+")
 }
 
-func promptPassword(alias string) (string, error) {
-	return promptSecret(alias, "Password")
-}
-
-func promptPassphrase(alias string) (string, error) {
-	return promptSecret(alias, "Passphrase")
-}
-
 func promptSecret(alias, label string) (string, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return "", fmt.Errorf("%s prompt requires a terminal; use --value for non-interactive input", strings.ToLower(label))

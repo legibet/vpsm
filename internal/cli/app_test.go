@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -130,6 +131,92 @@ func TestBuildSetUpdateRejectsConflictingPasswordFlags(t *testing.T) {
 	}, []string{"--password", "secret", "--clear-password"})
 	if !errors.Is(err, errPasswordConflict) {
 		t.Fatalf("expected %v, got %v", errPasswordConflict, err)
+	}
+}
+
+func TestRunSecretCommandsRequireAlias(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "set-password",
+			args:    []string{"set-password"},
+			wantErr: "usage: vpsm set-password <alias> [--value ...]",
+		},
+		{
+			name:    "clear-password",
+			args:    []string{"clear-password"},
+			wantErr: "usage: vpsm clear-password <alias>",
+		},
+		{
+			name:    "set-passphrase",
+			args:    []string{"set-passphrase"},
+			wantErr: "usage: vpsm set-passphrase <alias> [--value ...]",
+		},
+		{
+			name:    "clear-passphrase",
+			args:    []string{"clear-passphrase"},
+			wantErr: "usage: vpsm clear-passphrase <alias>",
+		},
+	}
+
+	app := App{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := app.run(tc.args)
+			if err == nil {
+				t.Fatalf("expected error %q, got nil", tc.wantErr)
+			}
+			if err.Error() != tc.wantErr {
+				t.Fatalf("expected error %q, got %q", tc.wantErr, err.Error())
+			}
+		})
+	}
+}
+
+func TestPromptSecretRequiresTerminal(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create stdin pipe: %v", err)
+	}
+	origStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = origStdin
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	tests := []struct {
+		label   string
+		wantErr string
+	}{
+		{
+			label:   "Password",
+			wantErr: "password prompt requires a terminal; use --value for non-interactive input",
+		},
+		{
+			label:   "Passphrase",
+			wantErr: "passphrase prompt requires a terminal; use --value for non-interactive input",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.label, func(t *testing.T) {
+			_, err := promptSecret("prod-1", tc.label)
+			if err == nil {
+				t.Fatalf("expected error %q, got nil", tc.wantErr)
+			}
+			if err.Error() != tc.wantErr {
+				t.Fatalf("expected error %q, got %q", tc.wantErr, err.Error())
+			}
+		})
 	}
 }
 
