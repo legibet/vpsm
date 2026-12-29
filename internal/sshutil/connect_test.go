@@ -49,6 +49,25 @@ func TestBuildArgsFallsBackForUnicodeAlias(t *testing.T) {
 	}
 }
 
+func TestBuildArgsFallsBackForLeadingHyphenAlias(t *testing.T) {
+	t.Parallel()
+
+	args, err := BuildArgs(model.Host{
+		Alias:    "-legacy",
+		HostName: "10.0.0.4",
+		User:     "root",
+		Port:     22,
+		Source:   "/home/user/.ssh/config",
+	})
+	if err != nil {
+		t.Fatalf("build args: %v", err)
+	}
+
+	if !reflect.DeepEqual(args, []string{"root@10.0.0.4"}) {
+		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
 func TestBuildArgsUsesDirectTargetForManualHost(t *testing.T) {
 	t.Parallel()
 

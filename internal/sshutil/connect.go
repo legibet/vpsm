@@ -12,7 +12,7 @@ import (
 	"vpsm/internal/model"
 )
 
-var safeAliasPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var safeAliasPattern = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*$`)
 
 // AuthCredentials holds the optional password and key passphrase for SSH automation.
 type AuthCredentials struct {

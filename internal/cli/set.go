@@ -9,7 +9,6 @@ import (
 
 	"vpsm/internal/hosts"
 	"vpsm/internal/model"
-	"vpsm/internal/sshconfig"
 )
 
 var (
@@ -128,11 +127,8 @@ func buildSetUpdate(current model.Host, args []string) (setUpdatePlan, error) {
 	}
 	if strings.TrimSpace(portValue) != "" {
 		parsed, err := strconv.Atoi(strings.TrimSpace(portValue))
-		if err != nil {
+		if err != nil || parsed < 1 || parsed > 65535 {
 			return setUpdatePlan{}, errors.New("port must be between 1 and 65535")
-		}
-		if err := sshconfig.ValidatePort(parsed); err != nil {
-			return setUpdatePlan{}, err
 		}
 		input.Port = parsed
 		changed = true

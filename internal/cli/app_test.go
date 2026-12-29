@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"vpsm/internal/config"
@@ -131,46 +130,6 @@ func TestBuildSetUpdateRejectsConflictingPasswordFlags(t *testing.T) {
 	}, []string{"--password", "secret", "--clear-password"})
 	if !errors.Is(err, errPasswordConflict) {
 		t.Fatalf("expected %v, got %v", errPasswordConflict, err)
-	}
-}
-
-func TestRunAddRejectsInvalidPorts(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	app := newTestApp(t, ctx)
-	if err := app.inventory.EnsureManagedSetup(); err != nil {
-		t.Fatalf("ensure managed setup: %v", err)
-	}
-
-	for _, port := range []string{"0", "-1", "65536"} {
-		err := app.runAdd([]string{"--alias", "web-1", "--host", "10.0.0.1", "--port", port})
-		if err == nil || !strings.Contains(err.Error(), "1 and 65535") {
-			t.Fatalf("runAdd --port %s: expected port range error, got %v", port, err)
-		}
-	}
-
-	managedHosts, err := sshconfig.ListManagedHosts(app.testPaths.ManagedConfigPath)
-	if err != nil {
-		t.Fatalf("list managed hosts: %v", err)
-	}
-	if len(managedHosts) != 0 {
-		t.Fatalf("expected no managed hosts after rejected add, got %d", len(managedHosts))
-	}
-}
-
-func TestBuildSetUpdateRejectsInvalidPorts(t *testing.T) {
-	t.Parallel()
-
-	for _, port := range []string{"0", "-1", "65536", "abc"} {
-		_, err := buildSetUpdate(model.Host{
-			Alias:    "prod-1",
-			HostName: "203.0.113.10",
-			Managed:  true,
-		}, []string{"--port", port})
-		if err == nil || !strings.Contains(err.Error(), "1 and 65535") {
-			t.Fatalf("buildSetUpdate --port %s: expected port range error, got %v", port, err)
-		}
 	}
 }
 

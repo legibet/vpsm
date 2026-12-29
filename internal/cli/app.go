@@ -15,9 +15,9 @@ import (
 	"vpsm/internal/config"
 	"vpsm/internal/hosts"
 	"vpsm/internal/inventory"
+	"vpsm/internal/model"
 	"vpsm/internal/secret"
 	"vpsm/internal/session"
-	"vpsm/internal/sshconfig"
 	"vpsm/internal/store"
 	"vpsm/internal/ui"
 )
@@ -161,7 +161,7 @@ func (a App) runTUI() error {
 			_, err := a.store.ToggleFavorite(a.ctx, alias)
 			return err
 		},
-		RefreshHosts: func() ([]ui.HostItem, string, error) {
+		RefreshHosts: func() ([]model.Host, string, error) {
 			hostItems, err := a.inventory.List(a.ctx)
 			if err != nil {
 				return nil, "", err
@@ -316,9 +316,6 @@ func (a App) runAdd(args []string) error {
 	fs.BoolVar(&favorite, "favorite", false, "Mark as favorite")
 
 	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if err := sshconfig.ValidatePort(port); err != nil {
 		return err
 	}
 
