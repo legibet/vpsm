@@ -130,14 +130,6 @@ func (f *RemoteFS) listDir(ctx context.Context, dirPath string) ([]Entry, error)
 	return entries, nil
 }
 
-func (f *RemoteFS) Stat(fullPath string) (Entry, error) {
-	info, err := f.client.Lstat(fullPath)
-	if err != nil {
-		return Entry{}, fmt.Errorf("stat remote path %q: %w", fullPath, err)
-	}
-	return EntryFromFileInfo(fullPath, info), nil
-}
-
 func (f *RemoteFS) Exists(fullPath string) (bool, error) {
 	_, err := f.client.Lstat(fullPath)
 	if err == nil {
@@ -208,18 +200,6 @@ func (f *RemoteFS) wrapCommandError(action string, err error) error {
 		return fmt.Errorf("%s for %q: %w", action, f.host.Alias, err)
 	}
 	return fmt.Errorf("%s for %q: %w: %s", action, f.host.Alias, err, message)
-}
-
-func (f *RemoteFS) clientReader(path string) (io.ReadCloser, Entry, error) {
-	entry, err := f.Stat(path)
-	if err != nil {
-		return nil, Entry{}, err
-	}
-	file, err := f.client.Open(path)
-	if err != nil {
-		return nil, Entry{}, fmt.Errorf("open remote file %q: %w", path, err)
-	}
-	return file, entry, nil
 }
 
 func (f *RemoteFS) clientWriter(path string, mode os.FileMode) (io.WriteCloser, error) {

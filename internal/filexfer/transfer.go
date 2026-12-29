@@ -327,9 +327,9 @@ func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem
 		return fmt.Errorf("create local parent directory for %q: %w", item.dst, err)
 	}
 
-	source, _, err := f.clientReader(item.src)
+	source, err := f.client.Open(item.src)
 	if err != nil {
-		return err
+		return fmt.Errorf("open remote file %q: %w", item.src, err)
 	}
 	defer func() {
 		_ = source.Close()
