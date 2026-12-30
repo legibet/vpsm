@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -232,6 +233,19 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 	items = append(items, symlinks...)
 	state.emitProgress()
 
+	var dstRoot *os.Root
+	var dstRootDir string
+	if !plan.Upload && len(items) > 0 {
+		var err error
+		dstRoot, dstRootDir, err = openDownloadRoot(items[0])
+		if err != nil {
+			return fmt.Errorf("%s %s %q: %w", direction, items[0].kind, items[0].src, err)
+		}
+		defer func() {
+			_ = dstRoot.Close()
+		}()
+	}
+
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -242,7 +256,7 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 			state.emitProgress()
 		}
 
-		if err := f.transferItem(ctx, plan.Upload, item, state); err != nil {
+		if err := f.transferItem(ctx, plan.Upload, dstRoot, dstRootDir, item, state); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return err
 			}
@@ -260,29 +274,51 @@ func (f *RemoteFS) Transfer(ctx context.Context, plan *TransferPlan, opts Transf
 	return nil
 }
 
-func (f *RemoteFS) transferItem(ctx context.Context, upload bool, item transferItem, state *transferState) error {
-	switch {
-	case item.kind == itemDir && upload:
-		return f.client.MkdirAll(item.dst)
-	case item.kind == itemDir:
-		return os.MkdirAll(item.dst, 0o755)
-	case item.kind == itemSymlink && upload:
-		if err := f.client.Remove(item.dst); err != nil && !isRemoteNotExist(err) {
-			return fmt.Errorf("remove existing remote path %q: %w", item.dst, err)
+func (f *RemoteFS) transferItem(ctx context.Context, upload bool, dstRoot *os.Root, dstRootDir string, item transferItem, state *transferState) error {
+	if upload {
+		switch item.kind {
+		case itemDir:
+			return f.client.MkdirAll(item.dst)
+		case itemSymlink:
+			if err := f.client.Remove(item.dst); err != nil && !isRemoteNotExist(err) {
+				return fmt.Errorf("remove existing remote path %q: %w", item.dst, err)
+			}
+			return f.client.Symlink(item.linkTarget, item.dst)
+		default:
+			return f.uploadFileAtomically(ctx, item, state)
 		}
-		return f.client.Symlink(item.linkTarget, item.dst)
-	case item.kind == itemSymlink:
-		if err := os.Remove(item.dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+	}
+
+	relDst, err := relativeDownloadPath(dstRootDir, item.dst)
+	if err != nil {
+		return err
+	}
+
+	switch item.kind {
+	case itemDir:
+		if relDst == "." {
+			return nil
+		}
+		return dstRoot.MkdirAll(relDst, 0o755)
+	case itemSymlink:
+		if relDst == "." {
+			return fmt.Errorf("cannot replace destination root %q with a symlink", item.dst)
+		}
+		if err := validateDownloadSymlinkTarget(relDst, item.linkTarget); err != nil {
+			return fmt.Errorf("refusing to create symlink: %w (choose to skip symlinks in the transfer dialog)", err)
+		}
+		if err := dstRoot.Remove(relDst); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove existing local path %q: %w", item.dst, err)
 		}
-		if err := os.Symlink(item.linkTarget, item.dst); err != nil {
+		if err := dstRoot.Symlink(item.linkTarget, relDst); err != nil {
 			return fmt.Errorf("%w (choose to skip symlinks if links cannot be created here)", err)
 		}
 		return nil
-	case upload:
-		return f.uploadFileAtomically(ctx, item, state)
 	default:
-		return f.downloadFileAtomically(ctx, item, state)
+		if relDst == "." {
+			return fmt.Errorf("cannot replace destination root %q with a file", item.dst)
+		}
+		return f.downloadFileAtomically(ctx, dstRoot, relDst, item, state)
 	}
 }
 
@@ -332,9 +368,11 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 	return nil
 }
 
-func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem, state *transferState) (err error) {
-	if err := os.MkdirAll(filepath.Dir(item.dst), 0o755); err != nil {
-		return fmt.Errorf("create local parent directory for %q: %w", item.dst, err)
+func (f *RemoteFS) downloadFileAtomically(ctx context.Context, dstRoot *os.Root, relDst string, item transferItem, state *transferState) (err error) {
+	if parent := filepath.Dir(relDst); parent != "." {
+		if err := dstRoot.MkdirAll(parent, 0o755); err != nil {
+			return fmt.Errorf("create local parent directory for %q: %w", item.dst, err)
+		}
 	}
 
 	source, err := f.client.Open(item.src)
@@ -345,16 +383,16 @@ func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem
 		_ = source.Close()
 	}()
 
-	tempPath := tempLocalPath(item.dst)
-	_ = os.Remove(tempPath)
+	tempPath := tempLocalPath(relDst)
+	_ = dstRoot.Remove(tempPath)
 
-	target, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, item.mode.Perm())
+	target, err := dstRoot.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, item.mode.Perm())
 	if err != nil {
 		return fmt.Errorf("open local temp file %q for write: %w", tempPath, err)
 	}
 
 	cleanupTemp := func(baseErr error) error {
-		removeErr := os.Remove(tempPath)
+		removeErr := dstRoot.Remove(tempPath)
 		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			return errors.Join(baseErr, fmt.Errorf("cleanup local temp file %q: %w", tempPath, removeErr))
 		}
@@ -368,14 +406,96 @@ func (f *RemoteFS) downloadFileAtomically(ctx context.Context, item transferItem
 	if err := target.Close(); err != nil {
 		return cleanupTemp(fmt.Errorf("close local file %q: %w", tempPath, err))
 	}
-	if err := os.Chtimes(tempPath, item.modTime, item.modTime); err != nil {
+	if err := dstRoot.Chtimes(tempPath, item.modTime, item.modTime); err != nil {
 		return cleanupTemp(fmt.Errorf("set local times for %q: %w", tempPath, err))
 	}
-	if err := os.Rename(tempPath, item.dst); err != nil {
+	if err := dstRoot.Rename(tempPath, relDst); err != nil {
 		return cleanupTemp(fmt.Errorf("replace local file %q with %q: %w", item.dst, tempPath, err))
 	}
 
 	return nil
+}
+
+func openDownloadRoot(first transferItem) (*os.Root, string, error) {
+	cleanDst := filepath.Clean(first.dst)
+	parentDir := filepath.Dir(cleanDst)
+	baseName := filepath.Base(cleanDst)
+	if err := ValidateBaseName(baseName); err != nil {
+		return nil, "", fmt.Errorf("invalid destination %q: %w", first.dst, err)
+	}
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return nil, "", fmt.Errorf("create local parent directory %q: %w", parentDir, err)
+	}
+
+	parentRoot, err := os.OpenRoot(parentDir)
+	if err != nil {
+		return nil, "", fmt.Errorf("open local parent directory %q: %w", parentDir, err)
+	}
+	if first.kind != itemDir {
+		return parentRoot, parentDir, nil
+	}
+	defer func() {
+		_ = parentRoot.Close()
+	}()
+
+	info, err := parentRoot.Lstat(baseName)
+	switch {
+	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, "", fmt.Errorf("destination %q is a symlink", cleanDst)
+		}
+		if !info.IsDir() {
+			return nil, "", fmt.Errorf("destination %q exists and is not a directory", cleanDst)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if err := parentRoot.Mkdir(baseName, 0o755); err != nil {
+			return nil, "", fmt.Errorf("create local destination directory %q: %w", cleanDst, err)
+		}
+	default:
+		return nil, "", fmt.Errorf("stat local destination %q: %w", cleanDst, err)
+	}
+
+	dstRoot, err := parentRoot.OpenRoot(baseName)
+	if err != nil {
+		return nil, "", fmt.Errorf("open local destination directory %q: %w", cleanDst, err)
+	}
+	return dstRoot, cleanDst, nil
+}
+
+func relativeDownloadPath(rootDir, dst string) (string, error) {
+	rel, err := filepath.Rel(rootDir, filepath.Clean(dst))
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("destination path %q escapes root %q", dst, rootDir)
+	}
+	return rel, nil
+}
+
+func validateDownloadSymlinkTarget(relLink, target string) error {
+	if target == "" {
+		return errors.New("symlink target is empty")
+	}
+	if strings.HasPrefix(target, "\\\\") || strings.HasPrefix(target, "//") || hasWindowsVolume(target) || filepath.VolumeName(target) != "" {
+		return fmt.Errorf("symlink target %q uses a volume or UNC path", target)
+	}
+	if strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\") || filepath.IsAbs(target) {
+		return fmt.Errorf("symlink target %q is an absolute path", target)
+	}
+
+	slashLink := strings.ReplaceAll(filepath.ToSlash(relLink), "\\", "/")
+	slashTarget := strings.ReplaceAll(target, "\\", "/")
+	resolved := path.Clean(path.Join(path.Dir(slashLink), slashTarget))
+	if resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
+		return fmt.Errorf("symlink target %q escapes destination root", target)
+	}
+	return nil
+}
+
+func hasWindowsVolume(p string) bool {
+	if len(p) < 2 || p[1] != ':' {
+		return false
+	}
+	c := p[0]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
 }
 
 type transferState struct {

@@ -151,6 +151,54 @@ func TestScanDownloadRejectsNamesOutsideDestination(t *testing.T) {
 	}
 }
 
+func TestValidateDownloadSymlinkTarget(t *testing.T) {
+	t.Parallel()
+
+	valid := []struct {
+		relLink string
+		target  string
+	}{
+		{relLink: "current", target: "releases/42"},
+		{relLink: "current", target: "."},
+		{relLink: "sub/link", target: ".."},
+		{relLink: "node_modules/.bin/tsc", target: "../typescript/bin/tsc"},
+		{relLink: `node_modules\.bin\tsc`, target: `..\typescript\bin\tsc`},
+	}
+	for _, tc := range valid {
+		if err := validateDownloadSymlinkTarget(tc.relLink, tc.target); err != nil {
+			t.Errorf("validateDownloadSymlinkTarget(%q, %q) unexpected error: %v", tc.relLink, tc.target, err)
+		}
+	}
+
+	invalid := []struct {
+		relLink string
+		target  string
+		want    string
+	}{
+		{relLink: "link", target: "", want: "empty"},
+		{relLink: "link", target: "/etc/passwd", want: "absolute"},
+		{relLink: "link", target: `\Windows\System32`, want: "absolute"},
+		{relLink: "link", target: `\\server\share\file`, want: "volume or UNC"},
+		{relLink: "link", target: "//server/share/file", want: "volume or UNC"},
+		{relLink: "link", target: `C:\Windows\System32`, want: "volume or UNC"},
+		{relLink: "link", target: "c:relative", want: "volume or UNC"},
+		{relLink: "link", target: "../outside", want: "escapes destination root"},
+		{relLink: "sub/link", target: "../../outside", want: "escapes destination root"},
+		{relLink: "sub/link", target: `..\..\outside`, want: "escapes destination root"},
+		{relLink: "a/link", target: "b/../../../outside", want: "escapes destination root"},
+	}
+	for _, tc := range invalid {
+		err := validateDownloadSymlinkTarget(tc.relLink, tc.target)
+		if err == nil {
+			t.Errorf("validateDownloadSymlinkTarget(%q, %q): expected error containing %q, got nil", tc.relLink, tc.target, tc.want)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("validateDownloadSymlinkTarget(%q, %q): expected error containing %q, got %v", tc.relLink, tc.target, tc.want, err)
+		}
+	}
+}
+
 func TestScanHonorsCanceledContext(t *testing.T) {
 	t.Parallel()
 
