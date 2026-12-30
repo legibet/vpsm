@@ -25,12 +25,15 @@ func EnsureManagedConfig(mainConfigPath, managedConfigPath string) error {
 	if err != nil {
 		return fmt.Errorf("resolve managed ssh config path: %w", err)
 	}
+	if strings.ContainsRune(managedConfigPath, '"') {
+		return fmt.Errorf("managed ssh config path %q must not contain double quotes", managedConfigPath)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(mainConfigPath), 0o700); err != nil {
 		return fmt.Errorf("create ssh config dir: %w", err)
 	}
 
-	includeLine := "Include " + managedConfigPath + "\n"
+	includeLine := "Include " + quoteSSHValue(managedConfigPath) + "\n"
 	content, err := os.ReadFile(mainConfigPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -130,6 +133,9 @@ func validateHost(host ImportedHost) error {
 	// 0 means unset.
 	if host.Port < 0 || host.Port > 65535 {
 		return fmt.Errorf("port must be between 1 and 65535")
+	}
+	if strings.ContainsRune(host.IdentityFile, '"') {
+		return fmt.Errorf("identity file %q must not contain double quotes", host.IdentityFile)
 	}
 	values := slices.Concat(
 		[]string{host.HostName, host.User, host.IdentityFile, host.ProxyJump, host.ProxyCommand, host.ForwardAgent},
@@ -288,7 +294,7 @@ func writeFullBlock(b *strings.Builder, host ImportedHost) {
 	if host.Port != 22 {
 		writeDirective(b, "Port", strconv.Itoa(host.Port))
 	}
-	writeDirective(b, "IdentityFile", host.IdentityFile)
+	writeDirective(b, "IdentityFile", quoteSSHValue(host.IdentityFile))
 	writeDirective(b, "ProxyJump", host.ProxyJump)
 	writeDirective(b, "ProxyCommand", host.ProxyCommand)
 	writeDirective(b, "ForwardAgent", host.ForwardAgent)
@@ -320,7 +326,7 @@ func writeOverlayBlock(b *strings.Builder, host ImportedHost) {
 		writeDirective(b, "Port", strconv.Itoa(host.Port))
 	}
 	if host.IdentityFile != "" {
-		writeDirective(b, "IdentityFile", host.IdentityFile)
+		writeDirective(b, "IdentityFile", quoteSSHValue(host.IdentityFile))
 		b.WriteString("  IdentitiesOnly yes\n")
 	}
 	writeDirective(b, "ProxyJump", host.ProxyJump)
@@ -337,6 +343,13 @@ func writeDirective(b *strings.Builder, name, value string) {
 	b.WriteByte(' ')
 	b.WriteString(value)
 	b.WriteByte('\n')
+}
+
+func quoteSSHValue(value string) string {
+	if strings.ContainsFunc(value, unicode.IsSpace) {
+		return `"` + value + `"`
+	}
+	return value
 }
 
 func normalizeManagedDisplayName(value string) string {

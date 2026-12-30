@@ -241,3 +241,88 @@ func TestLookupPathExcludingSkipsManagedOverlayFile(t *testing.T) {
 		t.Fatalf("expected source %q, got %q", mainPath, host.Source)
 	}
 }
+
+func TestParsePathReadsQuotedSpacedIncludeAndIdentityFile(t *testing.T) {
+	t.Parallel()
+
+	homeDir := filepath.Join(t.TempDir(), "Jane Doe")
+	mainPath := filepath.Join(homeDir, ".ssh", "config")
+	includeDir := filepath.Join(homeDir, ".ssh", "conf dir")
+	if err := os.MkdirAll(includeDir, 0o755); err != nil {
+		t.Fatalf("mkdir include dir: %v", err)
+	}
+
+	serversPath := filepath.Join(includeDir, "my servers.conf")
+	serversContent := strings.Join([]string{
+		"Host db-1",
+		"  HostName 10.0.0.12",
+		"  User root",
+		`  IdentityFile "/Users/Jane Doe/My Keys/id_db" # key comment`,
+		"",
+		"Host app-1",
+		"  HostName 10.0.0.13",
+		`  IdentityFile "/Users/O'Brien/My  Keys/id_app"`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(serversPath, []byte(serversContent), 0o644); err != nil {
+		t.Fatalf("write servers include: %v", err)
+	}
+
+	extraPath := filepath.Join(homeDir, ".ssh", "extra hosts.conf")
+	if err := os.WriteFile(extraPath, []byte("Host bastion\n  HostName 10.0.0.1\n"), 0o644); err != nil {
+		t.Fatalf("write extra include: %v", err)
+	}
+
+	mainContent := `Include "` + serversPath + `" "` + extraPath + `" # managed includes` + "\n"
+	if err := os.WriteFile(mainPath, []byte(mainContent), 0o644); err != nil {
+		t.Fatalf("write main config: %v", err)
+	}
+
+	hosts, err := ParsePath(mainPath)
+	if err != nil {
+		t.Fatalf("parse path: %v", err)
+	}
+	if len(hosts) != 3 {
+		t.Fatalf("expected 3 hosts, got %d: %+v", len(hosts), hosts)
+	}
+
+	if hosts[0].Alias != "app-1" || hosts[0].IdentityFile != "/Users/O'Brien/My  Keys/id_app" {
+		t.Fatalf("unexpected app-1 host: %+v", hosts[0])
+	}
+	if hosts[1].Alias != "bastion" || hosts[1].HostName != "10.0.0.1" {
+		t.Fatalf("unexpected bastion host: %+v", hosts[1])
+	}
+	if hosts[2].Alias != "db-1" || hosts[2].IdentityFile != "/Users/Jane Doe/My Keys/id_db" {
+		t.Fatalf("unexpected db-1 host: %+v", hosts[2])
+	}
+}
+
+func TestLookupPathExcludingSkipsQuotedSpacedManagedInclude(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), "Jane Doe", ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatalf("mkdir ssh dir: %v", err)
+	}
+	mainPath := filepath.Join(sshDir, "config")
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+
+	if err := os.WriteFile(managedPath, []byte("# vpsm-overlay\nHost app\n  User ubuntu\n"), 0o600); err != nil {
+		t.Fatalf("write managed config: %v", err)
+	}
+	mainContent := `Include "` + managedPath + "\"\n\nHost app\n  HostName 10.0.0.9\n  User root\n"
+	if err := os.WriteFile(mainPath, []byte(mainContent), 0o600); err != nil {
+		t.Fatalf("write main config: %v", err)
+	}
+
+	host, ok, err := LookupPathExcluding(mainPath, "app", managedPath)
+	if err != nil {
+		t.Fatalf("lookup path excluding: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected host to be found")
+	}
+	if host.User != "root" {
+		t.Fatalf("expected base system user %q, got %q", "root", host.User)
+	}
+}

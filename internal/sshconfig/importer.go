@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type ImportedHost struct {
@@ -320,11 +321,27 @@ func sanitizeLine(line string) string {
 }
 
 func parseValues(raw string) []string {
-	parts := strings.Fields(raw)
-	values := make([]string, 0, len(parts))
-	for _, part := range parts {
-		values = append(values, strings.Trim(part, `"'`))
+	var values []string
+	var current strings.Builder
+	quoted := false
+
+	for _, r := range raw {
+		switch {
+		case r == '"':
+			quoted = !quoted
+		case !quoted && unicode.IsSpace(r):
+			if current.Len() > 0 {
+				values = append(values, current.String())
+				current.Reset()
+			}
+		default:
+			current.WriteRune(r)
+		}
 	}
+	if current.Len() > 0 {
+		values = append(values, current.String())
+	}
+
 	return values
 }
 

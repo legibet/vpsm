@@ -378,6 +378,7 @@ func TestUpsertManagedHostRejectsInvalidValues(t *testing.T) {
 		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", Port: 65536}, "between 1 and 65535"},
 		{ImportedHost{Alias: "prod", HostName: "203.0.113.10\nProxyCommand id"}, "line breaks"},
 		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", LocalForward: []string{"8080 localhost:80\nProxyCommand id"}}, "line breaks"},
+		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", IdentityFile: `/tmp/bad"key`}, "double quotes"},
 	}
 	for _, tc := range tests {
 		err := UpsertManagedHost(managedPath, tc.host)
@@ -465,5 +466,179 @@ func TestUpsertOverlayUpdatesExistingEntry(t *testing.T) {
 	}
 	if strings.Contains(text, "User initial") {
 		t.Fatalf("expected previous User directive to be replaced, got %q", text)
+	}
+}
+
+func TestEnsureManagedConfigQuotesSpacedPathAndIsIdempotent(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), "Jane Doe", ".ssh")
+	mainPath := filepath.Join(sshDir, "config")
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatalf("mkdir ssh dir: %v", err)
+	}
+	existing := "Host prod\n  HostName 10.0.0.1\n"
+	if err := os.WriteFile(mainPath, []byte(existing), 0o600); err != nil {
+		t.Fatalf("write main config: %v", err)
+	}
+
+	if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+		t.Fatalf("first ensure managed config: %v", err)
+	}
+
+	wantContent := `Include "` + managedPath + "\"\n\n" + existing
+	content, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Fatalf("read main config: %v", err)
+	}
+	if string(content) != wantContent {
+		t.Fatalf("expected %q, got %q", wantContent, string(content))
+	}
+
+	modTime := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(mainPath, modTime, modTime); err != nil {
+		t.Fatalf("set main config time: %v", err)
+	}
+
+	if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+		t.Fatalf("second ensure managed config: %v", err)
+	}
+
+	info, err := os.Stat(mainPath)
+	if err != nil {
+		t.Fatalf("stat main config: %v", err)
+	}
+	if !info.ModTime().Equal(modTime) {
+		t.Fatalf("expected mod time %v unchanged, got %v", modTime, info.ModTime())
+	}
+
+	got, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Fatalf("read main config after second call: %v", err)
+	}
+	if string(got) != wantContent {
+		t.Fatalf("expected content unchanged, got %q", string(got))
+	}
+}
+
+func TestHasManagedIncludeMatchesUnquotedAndQuotedPaths(t *testing.T) {
+	t.Parallel()
+
+	plainMain := filepath.Join(t.TempDir(), ".ssh", "config")
+	plainManaged := filepath.Join(filepath.Dir(plainMain), "vpsm.conf")
+	if !hasManagedInclude(plainMain, plainManaged, "Include "+plainManaged+"\n") {
+		t.Fatal("expected unquoted non-spaced Include to match")
+	}
+
+	spacedMain := filepath.Join(t.TempDir(), "Jane Doe", ".ssh", "config")
+	spacedManaged := filepath.Join(filepath.Dir(spacedMain), "vpsm.conf")
+	if !hasManagedInclude(spacedMain, spacedManaged, `Include "`+spacedManaged+"\"\n") {
+		t.Fatal("expected double-quoted spaced Include to match")
+	}
+	if hasManagedInclude(spacedMain, spacedManaged, "Include "+spacedManaged+"\n") {
+		t.Fatal("expected unquoted spaced Include not to match")
+	}
+}
+
+func TestSpacedIdentityFileRoundTripAndRewritePreservation(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), "Jane Doe", ".ssh")
+	mainPath := filepath.Join(sshDir, "config")
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+	if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+
+	managedKey := filepath.Join(sshDir, "My Keys", "id_lab")
+	overlayKey := filepath.Join(sshDir, "Overlay Keys", "id_prod")
+
+	if err := UpsertManagedHost(managedPath, ImportedHost{
+		Alias:        "lab-1",
+		HostName:     "203.0.113.10",
+		User:         "ubuntu",
+		IdentityFile: managedKey,
+	}); err != nil {
+		t.Fatalf("upsert managed host: %v", err)
+	}
+
+	if err := UpsertOverlay(managedPath, ImportedHost{
+		Alias:        "prod-box",
+		IdentityFile: overlayKey,
+	}); err != nil {
+		t.Fatalf("upsert overlay: %v", err)
+	}
+
+	// Trigger a reload and rewrite of all entries via an unrelated host update.
+	if err := UpsertManagedHost(managedPath, ImportedHost{
+		Alias:    "web-1",
+		HostName: "203.0.113.20",
+		User:     "deploy",
+	}); err != nil {
+		t.Fatalf("upsert unrelated host: %v", err)
+	}
+
+	raw, err := os.ReadFile(managedPath)
+	if err != nil {
+		t.Fatalf("read managed config: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, `  IdentityFile "`+managedKey+`"`) {
+		t.Fatalf("expected quoted managed IdentityFile, got %q", text)
+	}
+	if !strings.Contains(text, `  IdentityFile "`+overlayKey+`"`) {
+		t.Fatalf("expected quoted overlay IdentityFile, got %q", text)
+	}
+
+	for _, parseTarget := range []string{managedPath, mainPath} {
+		hosts, err := ParsePath(parseTarget)
+		if err != nil {
+			t.Fatalf("parse %q: %v", parseTarget, err)
+		}
+		if len(hosts) != 3 {
+			t.Fatalf("expected 3 hosts from %q, got %d: %+v", parseTarget, len(hosts), hosts)
+		}
+		byAlias := make(map[string]ImportedHost, len(hosts))
+		for _, h := range hosts {
+			byAlias[h.Alias] = h
+		}
+		if got := byAlias["lab-1"].IdentityFile; got != managedKey {
+			t.Fatalf("parse %q: expected lab-1 IdentityFile %q, got %q", parseTarget, managedKey, got)
+		}
+		if got := byAlias["prod-box"].IdentityFile; got != overlayKey {
+			t.Fatalf("parse %q: expected prod-box IdentityFile %q, got %q", parseTarget, overlayKey, got)
+		}
+		if !byAlias["prod-box"].Overlay {
+			t.Fatalf("parse %q: expected prod-box Overlay to remain true", parseTarget)
+		}
+	}
+}
+
+func TestEnsureManagedConfigAndOverlayRejectDoubleQuotes(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), ".ssh")
+	mainPath := filepath.Join(sshDir, "config")
+	badManagedPath := filepath.Join(sshDir, `bad"vpsm.conf`)
+
+	err := EnsureManagedConfig(mainPath, badManagedPath)
+	if err == nil || !strings.Contains(err.Error(), "double quotes") {
+		t.Fatalf("expected double quotes error from EnsureManagedConfig, got %v", err)
+	}
+	if _, statErr := os.Stat(mainPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected main config not to be created on error, stat err: %v", statErr)
+	}
+
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+	if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+	err = UpsertOverlay(managedPath, ImportedHost{
+		Alias:        "prod-box",
+		IdentityFile: `/tmp/bad"key`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "double quotes") {
+		t.Fatalf("expected double quotes error from UpsertOverlay, got %v", err)
 	}
 }
