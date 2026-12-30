@@ -14,6 +14,7 @@ import (
 	textinput "charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"vpsm/internal/filexfer"
 )
@@ -460,8 +461,15 @@ func (m fileBrowserModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setStatus(transferTitle(targetSide)+" complete", statusSuccess)
 		return m, loadPaneCmd(m.ctx, targetSide, m.pane(targetSide).cwd, m.showHidden, m.remote, transfer.selectName)
 	case tea.PasteMsg:
-		if m.mode == fileBrowserModeSearch {
+		switch m.mode {
+		case fileBrowserModeSearch:
 			return m.updateSearchPaste(msg)
+		case fileBrowserModePrompt:
+			var cmd tea.Cmd
+			m.prompt.input, cmd = m.prompt.input.Update(msg)
+			return m, cmd
+		default:
+			return m, nil
 		}
 	}
 
@@ -1376,14 +1384,13 @@ func truncatePath(value string, width int) string {
 	if width < 1 {
 		return ""
 	}
-	runes := []rune(value)
-	if len(runes) <= width {
+	if ansi.StringWidth(value) <= width {
 		return value
 	}
 	if width == 1 {
 		return "…"
 	}
-	return string(runes[:width-1]) + "…"
+	return ansi.Truncate(value, width, "…")
 }
 
 func formatEntryMeta(entry filexfer.Entry) string {
