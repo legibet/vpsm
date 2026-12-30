@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	lipgloss "charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"vpsm/internal/model"
@@ -322,4 +324,176 @@ func TestHostFormViewError(t *testing.T) {
 			t.Fatalf("expected error directly after passphrase status (line %d), got line %d", passphraseIdx+1, errIdx)
 		}
 	})
+}
+
+func TestHostFormViewErrorPinnedWhenScrolled(t *testing.T) {
+	t.Parallel()
+
+	type focusCase struct {
+		name  string
+		field int
+		label string
+	}
+
+	modes := []struct {
+		name   string
+		build  func() hostForm
+		focus  []focusCase
+		errMsg string
+	}{
+		{
+			name:   "add",
+			build:  newAddForm,
+			errMsg: "alias is required",
+			focus: []focusCase{
+				{name: "top", field: fieldAlias, label: "Alias *"},
+				{name: "middle", field: fieldPassword, label: "Password"},
+				{name: "bottom", field: fieldRemoteForward, label: "RemoteFwd"},
+			},
+		},
+		{
+			name: "managed edit",
+			build: func() hostForm {
+				return newEditForm(model.Host{Alias: "demo", HostName: "10.0.0.1", Managed: true})
+			},
+			errMsg: "host is required",
+			focus: []focusCase{
+				{name: "top", field: fieldAlias, label: "Alias *"},
+				{name: "middle", field: fieldPassword, label: "Password"},
+				{name: "bottom", field: fieldRemoteForward, label: "RemoteFwd"},
+			},
+		},
+		{
+			name: "system edit",
+			build: func() hostForm {
+				return newEditForm(model.Host{Alias: "prod-box", HostName: "10.0.0.2", Managed: false})
+			},
+			errMsg: "failed to save overlay",
+			focus: []focusCase{
+				{name: "top", field: fieldDisplayName, label: "Name"},
+				{name: "middle", field: fieldPassword, label: "Password"},
+				{name: "bottom", field: fieldForwardAgent, label: "ForwardAgent"},
+			},
+		},
+	}
+
+	// Panel heights 22 and 28 correspond to 24-row and 30-row terminals
+	// (2 rows reserved for status and footer bars; availableHeight 18 and 24).
+	for _, height := range []int{22, 28} {
+		for _, mode := range modes {
+			for _, fc := range mode.focus {
+				t.Run(fmt.Sprintf("h%d/%s/%s", height, mode.name, fc.name), func(t *testing.T) {
+					t.Parallel()
+					form := mode.build()
+					_ = form.init()
+					_ = form.setFocus(fc.field)
+					form.errorText = mode.errMsg
+
+					rendered := form.view(newStyles(), 70, height)
+					plain := ansi.Strip(rendered)
+
+					if !strings.Contains(plain, mode.errMsg) {
+						t.Fatalf("expected pinned error %q in rendered view:\n%s", mode.errMsg, plain)
+					}
+					if !strings.Contains(plain, fc.label) {
+						t.Fatalf("expected focused field %q in rendered view:\n%s", fc.label, plain)
+					}
+					if gotHeight := lipgloss.Height(rendered); gotHeight != height {
+						t.Fatalf("expected panel height %d, got %d", height, gotHeight)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestHostFormViewLongWrappedError(t *testing.T) {
+	t.Parallel()
+
+	longErr := "failed to save SSH host configuration: permission denied while writing ~/.ssh/vpsm.conf and updating managed include block"
+
+	for _, tc := range []struct {
+		name  string
+		build func() hostForm
+		label string
+	}{
+		{name: "add", build: newAddForm, label: "Alias *"},
+		{
+			name: "edit",
+			build: func() hostForm {
+				return newEditForm(model.Host{Alias: "demo", HostName: "10.0.0.1", Managed: true})
+			},
+			label: "Alias *",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			form := tc.build()
+			_ = form.init()
+			form.errorText = longErr
+
+			rendered := form.view(newStyles(), 48, 22)
+			plain := ansi.Strip(rendered)
+
+			for _, token := range []string{"failed to save", "permission denied", "include block"} {
+				if !strings.Contains(plain, token) {
+					t.Fatalf("expected wrapped error fragment %q in view:\n%s", token, plain)
+				}
+			}
+			if !strings.Contains(plain, tc.label) {
+				t.Fatalf("expected focused field %q in view:\n%s", tc.label, plain)
+			}
+			if gotHeight := lipgloss.Height(rendered); gotHeight != 22 {
+				t.Fatalf("expected panel height 22, got %d", gotHeight)
+			}
+		})
+	}
+}
+
+func TestHostFormViewMinimalHeights(t *testing.T) {
+	t.Parallel()
+
+	longErr := "failed to save SSH host configuration: permission denied while writing ~/.ssh/vpsm.conf"
+
+	for _, height := range []int{6, 5, 4, 2, 0} {
+		for _, errMsg := range []string{"alias is required", longErr} {
+			for _, editMode := range []bool{false, true} {
+				t.Run(fmt.Sprintf("h%d/edit_%t/len_%d", height, editMode, len(errMsg)), func(t *testing.T) {
+					t.Parallel()
+					var form hostForm
+					if editMode {
+						form = newEditForm(model.Host{Alias: "demo", HostName: "10.0.0.1", Managed: true})
+					} else {
+						form = newAddForm()
+					}
+					_ = form.init()
+					form.errorText = errMsg
+
+					rendered := form.view(newStyles(), 48, height)
+					plain := ansi.Strip(rendered)
+
+					expectedPrefix := "alias is required"
+					if errMsg == longErr {
+						expectedPrefix = "failed to save"
+					}
+					if !strings.Contains(plain, expectedPrefix) {
+						t.Fatalf("expected error prefix %q at height %d:\n%s", expectedPrefix, height, plain)
+					}
+					if height == 6 && !strings.Contains(plain, "Alias *") {
+						t.Fatalf("expected focused field visible alongside error at height 6:\n%s", plain)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestScrollFormContentNonPositiveHeight(t *testing.T) {
+	t.Parallel()
+
+	for _, h := range []int{0, -1, -5} {
+		if got := scrollFormContent("line1\nline2\nline3", 1, h); got != "" {
+			t.Fatalf("scrollFormContent(height=%d) = %q, want empty string", h, got)
+		}
+	}
 }

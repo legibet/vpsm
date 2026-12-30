@@ -440,17 +440,42 @@ func (f hostForm) view(styles styleSet, width, height int) string {
 		)
 	}
 
-	if strings.TrimSpace(f.errorText) != "" {
-		if !f.editMode {
-			rows = append(rows, "")
-		}
-		rows = append(rows, styles.errorText.Render(f.errorText))
-	}
-
 	body := lipgloss.JoinVertical(lipgloss.Left, rows...)
 
 	availableHeight := height - styles.panelActive.GetVerticalFrameSize()
-	body = scrollFormContent(body, focusLine, availableHeight)
+	errMsg := strings.TrimSpace(f.errorText)
+	if errMsg == "" {
+		body = scrollFormContent(body, focusLine, availableHeight)
+		return styles.panelActive.Width(width).Height(height).Render(body)
+	}
 
-	return styles.panelActive.Width(width).Height(height).Render(body)
+	errStyle := styles.errorText
+	if innerWidth := width - styles.panelActive.GetHorizontalFrameSize(); innerWidth > 0 {
+		errStyle = errStyle.Width(innerWidth)
+	}
+	errBlock := errStyle.Render(errMsg)
+	errHeight := lipgloss.Height(errBlock)
+	if maxErrLines := max(availableHeight-2, 1); errHeight > maxErrLines {
+		errBlock = strings.Join(strings.Split(errBlock, "\n")[:maxErrLines], "\n")
+		errHeight = maxErrLines
+	}
+
+	separatorHeight := 0
+	if !f.editMode && availableHeight-errHeight-1 >= 2 {
+		separatorHeight = 1
+	}
+
+	bodyHeight := max(availableHeight-errHeight-separatorHeight, 0)
+	body = scrollFormContent(body, focusLine, bodyHeight)
+
+	parts := make([]string, 0, 3)
+	if body != "" {
+		parts = append(parts, body)
+		if separatorHeight > 0 {
+			parts = append(parts, "")
+		}
+	}
+	parts = append(parts, errBlock)
+
+	return styles.panelActive.Width(width).Height(height).Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
 }
