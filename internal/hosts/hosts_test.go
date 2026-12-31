@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"vpsm/internal/config"
@@ -747,6 +748,77 @@ func TestSetupManagedHostKeyLeavesConfigUntouchedWhenIdentityFileUnchanged(t *te
 	}
 }
 
+func TestSetupManagedHostKeyPreservesConfigSourceAndProxyFields(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	managed := newFakeManagedHostStore()
+	managed.hosts["prod-1"] = sshconfig.ImportedHost{
+		Alias:         "prod-1",
+		DisplayName:   "Production 1",
+		HostName:      "203.0.113.10",
+		User:          "deploy",
+		Port:          2222,
+		Source:        "/home/test/.ssh/vpsm.conf",
+		IdentityFile:  "~/.ssh/vpsm/prod-1_ed25519",
+		ProxyJump:     "bastion",
+		ProxyCommand:  "ssh -W %h:%p jump",
+		ForwardAgent:  "yes",
+		LocalForward:  []string{"8080 127.0.0.1:80"},
+		RemoteForward: []string{"9090 127.0.0.1:9000"},
+	}
+	keySetup := &fakeKeySetupRunner{
+		result: keySetupResult{IdentityFile: "~/.ssh/vpsm/prod-1_ed25519"},
+	}
+
+	svc := HostService{
+		managedHosts: managed,
+		passwords:    newFakeSecretStore(),
+		passphrases:  newFakeSecretStore(),
+		metadata:     newFakeMetadataStore(),
+		keySetup:     keySetup,
+	}
+
+	if err := svc.SetupManagedHostKey(ctx, "prod-1", nil, nil, nil); err != nil {
+		t.Fatalf("setup managed host key: %v", err)
+	}
+
+	got := keySetup.lastHost
+	if got.Source != "/home/test/.ssh/vpsm.conf" {
+		t.Fatalf("expected source %q, got %q", "/home/test/.ssh/vpsm.conf", got.Source)
+	}
+	if got.ProxyJump != "bastion" {
+		t.Fatalf("expected proxy jump %q, got %q", "bastion", got.ProxyJump)
+	}
+	if got.ProxyCommand != "ssh -W %h:%p jump" {
+		t.Fatalf("expected proxy command %q, got %q", "ssh -W %h:%p jump", got.ProxyCommand)
+	}
+	if got.ForwardAgent != "yes" {
+		t.Fatalf("expected forward agent %q, got %q", "yes", got.ForwardAgent)
+	}
+	if !slices.Equal(got.LocalForward, []string{"8080 127.0.0.1:80"}) {
+		t.Fatalf("expected local forward %v, got %v", []string{"8080 127.0.0.1:80"}, got.LocalForward)
+	}
+	if !slices.Equal(got.RemoteForward, []string{"9090 127.0.0.1:9000"}) {
+		t.Fatalf("expected remote forward %v, got %v", []string{"9090 127.0.0.1:9000"}, got.RemoteForward)
+	}
+	if !got.IsConfigBacked() {
+		t.Fatal("expected managed host passed to key setup to be config-backed")
+	}
+	if !sshutil.CanUseAlias(got) {
+		t.Fatal("expected sshutil.CanUseAlias to be true for config-backed managed host")
+	}
+
+	args, err := sshutil.BuildArgs(got)
+	if err != nil {
+		t.Fatalf("build ssh args: %v", err)
+	}
+	wantArgs := []string{"-i", "~/.ssh/vpsm/prod-1_ed25519", "prod-1"}
+	if !slices.Equal(args, wantArgs) {
+		t.Fatalf("expected alias-based ssh args %v, got %v", wantArgs, args)
+	}
+}
+
 func testPaths(t *testing.T) config.Paths {
 	t.Helper()
 
@@ -915,12 +987,14 @@ type fakeKeySetupRunner struct {
 	result    keySetupResult
 	err       error
 	calls     int
+	lastHost  model.Host
 	lastAlias string
 	lastCreds sshutil.AuthCredentials
 }
 
 func (s *fakeKeySetupRunner) Setup(ctx context.Context, host model.Host, creds sshutil.AuthCredentials, stdin io.Reader, stdout, stderr io.Writer) (keySetupResult, error) {
 	s.calls++
+	s.lastHost = host
 	s.lastAlias = host.Alias
 	s.lastCreds = creds
 	if s.err != nil {
