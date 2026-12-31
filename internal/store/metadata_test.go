@@ -114,6 +114,93 @@ func TestRenameHostMovesMetadataRow(t *testing.T) {
 	}
 }
 
+func TestRenameHostReplacesOrphanedTargetRow(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st := openTestStore(t)
+
+	if err := st.MarkConnected(ctx, "old-alias"); err != nil {
+		t.Fatalf("mark old alias connected: %v", err)
+	}
+	if _, err := st.SetFavorite(ctx, "new-alias", true); err != nil {
+		t.Fatalf("seed orphaned target row: %v", err)
+	}
+
+	if err := st.RenameHost(ctx, "old-alias", "new-alias"); err != nil {
+		t.Fatalf("rename host over orphan: %v", err)
+	}
+
+	if _, err := st.GetHost(ctx, "old-alias"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected old alias to be gone, got %v", err)
+	}
+
+	host, err := st.GetHost(ctx, "new-alias")
+	if err != nil {
+		t.Fatalf("get renamed host: %v", err)
+	}
+	if host.Alias != "new-alias" {
+		t.Fatalf("expected alias %q, got %q", "new-alias", host.Alias)
+	}
+	if host.Favorite {
+		t.Fatal("expected renamed host to preserve old-alias favorite=false instead of orphaned favorite=true")
+	}
+	if host.LastConnectedAt == nil {
+		t.Fatal("expected renamed host to preserve old-alias last_connected_at")
+	}
+}
+
+func TestRenameHostUntrackedClearsOrphanedTargetRow(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st := openTestStore(t)
+
+	if _, err := st.SetFavorite(ctx, "new-alias", true); err != nil {
+		t.Fatalf("seed orphaned favorite: %v", err)
+	}
+	if err := st.MarkConnected(ctx, "new-alias"); err != nil {
+		t.Fatalf("seed orphaned last_connected_at: %v", err)
+	}
+
+	if err := st.RenameHost(ctx, "untracked-alias", "new-alias"); err != nil {
+		t.Fatalf("rename untracked host over orphan: %v", err)
+	}
+
+	if _, err := st.GetHost(ctx, "new-alias"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected orphaned target row to be cleared, got %v", err)
+	}
+}
+
+func TestRenameHostSelfRenameIsNoOp(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st := openTestStore(t)
+
+	if _, err := st.SetFavorite(ctx, "web-1", true); err != nil {
+		t.Fatalf("set favorite: %v", err)
+	}
+	if err := st.MarkConnected(ctx, "web-1"); err != nil {
+		t.Fatalf("mark connected: %v", err)
+	}
+
+	if err := st.RenameHost(ctx, " web-1 ", "web-1"); err != nil {
+		t.Fatalf("self rename: %v", err)
+	}
+
+	host, err := st.GetHost(ctx, "web-1")
+	if err != nil {
+		t.Fatalf("get host after self rename: %v", err)
+	}
+	if !host.Favorite {
+		t.Fatal("expected favorite to remain true after self rename")
+	}
+	if host.LastConnectedAt == nil {
+		t.Fatal("expected last_connected_at to remain set after self rename")
+	}
+}
+
 func TestDeleteMetadataRemovesLocalState(t *testing.T) {
 	t.Parallel()
 

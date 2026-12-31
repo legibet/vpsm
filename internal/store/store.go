@@ -147,21 +147,42 @@ func (s *Store) EnsureHost(ctx context.Context, alias string) error {
 	return nil
 }
 
-// RenameHost updates the alias primary key for an existing metadata row.
-// If no row exists for oldAlias the call is a no-op.
+// RenameHost updates the alias primary key for an existing metadata row,
+// clearing any orphaned row already stored under newAlias first.
+// If oldAlias equals newAlias the call is a no-op; if no row exists for
+// oldAlias, any orphaned row at newAlias is still removed.
 func (s *Store) RenameHost(ctx context.Context, oldAlias, newAlias string) error {
 	oldAlias = strings.TrimSpace(oldAlias)
 	newAlias = strings.TrimSpace(newAlias)
 	if oldAlias == "" || newAlias == "" {
 		return fmt.Errorf("alias is required")
 	}
+	if oldAlias == newAlias {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin rename host %q to %q: %w", oldAlias, newAlias, err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM hosts WHERE alias = ?`, newAlias); err != nil {
+		return fmt.Errorf("clear target host %q before rename: %w", newAlias, err)
+	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE hosts SET alias = ?, updated_at = ? WHERE alias = ?`,
 		newAlias, now, oldAlias,
 	); err != nil {
 		return fmt.Errorf("rename host %q to %q: %w", oldAlias, newAlias, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit rename host %q to %q: %w", oldAlias, newAlias, err)
 	}
 
 	return nil

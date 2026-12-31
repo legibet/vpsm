@@ -268,6 +268,260 @@ func TestAddManagedHostRollsBackWhenPassphraseWriteFails(t *testing.T) {
 	}
 }
 
+func TestAddManagedHostRollsBackWhenDeleteMetadataFails(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	managed := newFakeManagedHostStore()
+	passwords := newFakeSecretStore()
+	passphrases := newFakeSecretStore()
+	metadata := newFakeMetadataStore()
+	metadata.deleteErr = errors.New("delete metadata failed")
+
+	svc := HostService{
+		managedHosts: managed,
+		passwords:    passwords,
+		passphrases:  passphrases,
+		metadata:     metadata,
+	}
+
+	err := svc.AddManagedHost(ctx, AddManagedHostInput{
+		Alias:      "prod-1",
+		HostName:   "203.0.113.10",
+		Password:   "pw",
+		Passphrase: "pp",
+	})
+	if err == nil {
+		t.Fatal("expected delete metadata error")
+	}
+
+	if _, ok, _ := managed.Get("prod-1"); ok {
+		t.Fatal("expected managed host rollback to remove alias")
+	}
+	if _, ok, _ := passwords.GetIfExists("prod-1"); ok {
+		t.Fatal("expected password rollback to remove stored secret")
+	}
+	if _, ok, _ := passphrases.GetIfExists("prod-1"); ok {
+		t.Fatal("expected passphrase rollback to remove stored secret")
+	}
+}
+
+func TestAddManagedHostRollsBackNewMetadataWhenSetFavoriteFails(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	managed := newFakeManagedHostStore()
+	passwords := newFakeSecretStore()
+	passphrases := newFakeSecretStore()
+	metadata := newFakeMetadataStore()
+	metadata.hosts["prod-1"] = model.Host{Alias: "prod-1", Favorite: true}
+	metadata.updateErr = errors.New("set favorite failed")
+
+	svc := HostService{
+		managedHosts: managed,
+		passwords:    passwords,
+		passphrases:  passphrases,
+		metadata:     metadata,
+	}
+
+	err := svc.AddManagedHost(ctx, AddManagedHostInput{
+		Alias:      "prod-1",
+		HostName:   "203.0.113.10",
+		Password:   "pw",
+		Passphrase: "pp",
+		Favorite:   true,
+	})
+	if err == nil {
+		t.Fatal("expected set favorite error")
+	}
+
+	if _, ok, _ := managed.Get("prod-1"); ok {
+		t.Fatal("expected managed host rollback to remove alias")
+	}
+	if _, ok, _ := passwords.GetIfExists("prod-1"); ok {
+		t.Fatal("expected password rollback to remove stored secret")
+	}
+	if _, ok, _ := passphrases.GetIfExists("prod-1"); ok {
+		t.Fatal("expected passphrase rollback to remove stored secret")
+	}
+	if _, err := metadata.GetHost(ctx, "prod-1"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected newly created metadata row to be deleted on rollback, got %v", err)
+	}
+}
+
+func TestAddManagedHostClearsOrphanedMetadata(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	paths := testPaths(t)
+	st, err := store.Open(paths.DatabasePath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close()
+	})
+
+	if err := sshconfig.EnsureManagedConfig(paths.SSHConfigPath, paths.ManagedConfigPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+
+	if _, err := st.SetFavorite(ctx, "fresh-box", true); err != nil {
+		t.Fatalf("seed orphaned favorite: %v", err)
+	}
+	if err := st.MarkConnected(ctx, "fresh-box"); err != nil {
+		t.Fatalf("seed orphaned last_connected_at: %v", err)
+	}
+	if err := st.MarkConnected(ctx, "fav-box"); err != nil {
+		t.Fatalf("seed orphaned last_connected_at for fav-box: %v", err)
+	}
+
+	svc := HostService{
+		managedHosts: fileManagedHostStore{paths: paths},
+		passwords:    newFakeSecretStore(),
+		passphrases:  newFakeSecretStore(),
+		metadata:     st,
+	}
+
+	if err := svc.AddManagedHost(ctx, AddManagedHostInput{
+		Alias:    "fresh-box",
+		HostName: "203.0.113.10",
+		Favorite: false,
+	}); err != nil {
+		t.Fatalf("add fresh-box: %v", err)
+	}
+	if _, err := st.GetHost(ctx, "fresh-box"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected orphaned metadata for fresh-box to be cleared, got %v", err)
+	}
+
+	if err := svc.AddManagedHost(ctx, AddManagedHostInput{
+		Alias:    "fav-box",
+		HostName: "203.0.113.11",
+		Favorite: true,
+	}); err != nil {
+		t.Fatalf("add fav-box: %v", err)
+	}
+	favHost, err := st.GetHost(ctx, "fav-box")
+	if err != nil {
+		t.Fatalf("get fav-box metadata: %v", err)
+	}
+	if !favHost.Favorite {
+		t.Fatal("expected fav-box to be marked favorite")
+	}
+	if favHost.LastConnectedAt != nil {
+		t.Fatalf("expected orphaned last_connected_at to be cleared, got %v", favHost.LastConnectedAt)
+	}
+}
+
+func TestRenameManagedHostReplacesOrphanedMetadata(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	paths := testPaths(t)
+	st, err := store.Open(paths.DatabasePath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close()
+	})
+
+	if err := sshconfig.EnsureManagedConfig(paths.SSHConfigPath, paths.ManagedConfigPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+
+	svc := HostService{
+		managedHosts: fileManagedHostStore{paths: paths},
+		passwords:    newFakeSecretStore(),
+		passphrases:  newFakeSecretStore(),
+		metadata:     st,
+	}
+
+	if err := svc.AddManagedHost(ctx, AddManagedHostInput{
+		Alias:    "old-box",
+		HostName: "203.0.113.10",
+		Favorite: true,
+	}); err != nil {
+		t.Fatalf("add old-box: %v", err)
+	}
+	if err := st.MarkConnected(ctx, "target-box"); err != nil {
+		t.Fatalf("seed orphaned target-box row: %v", err)
+	}
+
+	if err := svc.UpdateManagedHost(ctx, UpdateManagedHostInput{
+		Alias:    "old-box",
+		NewAlias: "target-box",
+		HostName: "203.0.113.10",
+	}); err != nil {
+		t.Fatalf("rename old-box to target-box: %v", err)
+	}
+
+	if _, err := st.GetHost(ctx, "old-box"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected old-box metadata to be moved, got %v", err)
+	}
+	renamed, err := st.GetHost(ctx, "target-box")
+	if err != nil {
+		t.Fatalf("get target-box metadata: %v", err)
+	}
+	if !renamed.Favorite {
+		t.Fatal("expected renamed host to keep old-box favorite=true")
+	}
+	if renamed.LastConnectedAt != nil {
+		t.Fatalf("expected orphaned target-box last_connected_at to be cleared, got %v", renamed.LastConnectedAt)
+	}
+}
+
+func TestRenameUntrackedManagedHostClearsOrphanedMetadata(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	paths := testPaths(t)
+	st, err := store.Open(paths.DatabasePath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close()
+	})
+
+	if err := sshconfig.EnsureManagedConfig(paths.SSHConfigPath, paths.ManagedConfigPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+
+	svc := HostService{
+		managedHosts: fileManagedHostStore{paths: paths},
+		passwords:    newFakeSecretStore(),
+		passphrases:  newFakeSecretStore(),
+		metadata:     st,
+	}
+
+	if err := svc.AddManagedHost(ctx, AddManagedHostInput{
+		Alias:    "untracked-box",
+		HostName: "203.0.113.10",
+		Favorite: false,
+	}); err != nil {
+		t.Fatalf("add untracked-box: %v", err)
+	}
+	if _, err := st.SetFavorite(ctx, "target-box", true); err != nil {
+		t.Fatalf("seed orphaned favorite: %v", err)
+	}
+	if err := st.MarkConnected(ctx, "target-box"); err != nil {
+		t.Fatalf("seed orphaned last_connected_at: %v", err)
+	}
+
+	if err := svc.UpdateManagedHost(ctx, UpdateManagedHostInput{
+		Alias:    "untracked-box",
+		NewAlias: "target-box",
+		HostName: "203.0.113.10",
+	}); err != nil {
+		t.Fatalf("rename untracked-box to target-box: %v", err)
+	}
+
+	if _, err := st.GetHost(ctx, "target-box"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected orphaned target-box metadata to be cleared, got %v", err)
+	}
+}
+
 func TestDeleteManagedHostDeletesPassphrase(t *testing.T) {
 	t.Parallel()
 
@@ -901,9 +1155,13 @@ func (s *fakeMetadataStore) DeleteMetadata(ctx context.Context, alias string) er
 }
 
 func (s *fakeMetadataStore) RenameHost(ctx context.Context, oldAlias, newAlias string) error {
+	if oldAlias == newAlias {
+		return nil
+	}
+	delete(s.hosts, newAlias)
 	host, ok := s.hosts[oldAlias]
 	if !ok {
-		return nil // no-op when row does not exist
+		return nil
 	}
 	host.Alias = newAlias
 	s.hosts[newAlias] = host
