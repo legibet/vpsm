@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -68,24 +68,25 @@ func (e Entry) DisplayName() string {
 }
 
 func SortEntries(entries []Entry) {
-	sort.SliceStable(entries, func(i, j int) bool {
-		left := entries[i]
-		right := entries[j]
-
+	slices.SortStableFunc(entries, func(left, right Entry) int {
 		if left.IsParent != right.IsParent {
-			return left.IsParent
+			if left.IsParent {
+				return -1
+			}
+			return 1
 		}
 		if left.IsDir != right.IsDir {
-			return left.IsDir
+			if left.IsDir {
+				return -1
+			}
+			return 1
 		}
 
-		leftName := strings.ToLower(left.Name)
-		rightName := strings.ToLower(right.Name)
-		if leftName != rightName {
-			return leftName < rightName
+		if order := strings.Compare(strings.ToLower(left.Name), strings.ToLower(right.Name)); order != 0 {
+			return order
 		}
 
-		return left.Name < right.Name
+		return strings.Compare(left.Name, right.Name)
 	})
 }
 

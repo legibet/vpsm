@@ -74,6 +74,69 @@ func TestEnsureManagedConfigDoesNotRewriteExistingInclude(t *testing.T) {
 	}
 }
 
+func TestEnsureManagedConfigCreatesMissingFiles(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), ".ssh")
+	mainPath := filepath.Join(sshDir, "config")
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+
+	if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+
+	mainContent, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Fatalf("read main config: %v", err)
+	}
+	if got, want := string(mainContent), "Include "+managedPath+"\n"; got != want {
+		t.Fatalf("unexpected main config content: got %q want %q", got, want)
+	}
+
+	managedContent, err := os.ReadFile(managedPath)
+	if err != nil {
+		t.Fatalf("read managed config: %v", err)
+	}
+	if string(managedContent) != managedHeader {
+		t.Fatalf("unexpected managed config content: got %q want %q", string(managedContent), managedHeader)
+	}
+
+	// Ensure a second call does not overwrite existing managed config content.
+	customManaged := managedHeader + "\nHost demo\n  HostName 10.0.0.2\n"
+	if err := os.WriteFile(managedPath, []byte(customManaged), 0o600); err != nil {
+		t.Fatalf("write custom managed config: %v", err)
+	}
+	if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+		t.Fatalf("second ensure managed config: %v", err)
+	}
+	managedContent, err = os.ReadFile(managedPath)
+	if err != nil {
+		t.Fatalf("re-read managed config: %v", err)
+	}
+	if string(managedContent) != customManaged {
+		t.Fatalf("expected managed config preserved, got %q", string(managedContent))
+	}
+}
+
+func TestEnsureManagedConfigReturnsReadError(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), ".ssh")
+	mainPath := filepath.Join(sshDir, "config")
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+	if err := os.MkdirAll(mainPath, 0o700); err != nil {
+		t.Fatalf("mkdir main config path as dir: %v", err)
+	}
+
+	err := EnsureManagedConfig(mainPath, managedPath)
+	if err == nil {
+		t.Fatal("expected error when main config path is a directory")
+	}
+	if !strings.Contains(err.Error(), "read ssh config") {
+		t.Fatalf("expected read ssh config error, got %v", err)
+	}
+}
+
 func TestUpsertAndDeleteManagedHost(t *testing.T) {
 	t.Parallel()
 

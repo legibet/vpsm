@@ -1,6 +1,7 @@
 package sshconfig
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func EnsureManagedConfig(mainConfigPath, managedConfigPath string) error {
 	includeLine := "Include " + managedConfigPath + "\n"
 	content, err := os.ReadFile(mainConfigPath)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("read ssh config: %w", err)
 		}
 		content = []byte(includeLine)
@@ -50,7 +51,7 @@ func EnsureManagedConfig(mainConfigPath, managedConfigPath string) error {
 	if err := os.MkdirAll(filepath.Dir(managedConfigPath), 0o700); err != nil {
 		return fmt.Errorf("create managed ssh config dir: %w", err)
 	}
-	if _, err := os.Stat(managedConfigPath); os.IsNotExist(err) {
+	if _, err := os.Stat(managedConfigPath); errors.Is(err, os.ErrNotExist) {
 		if err := os.WriteFile(managedConfigPath, []byte(managedHeader), 0o600); err != nil {
 			return fmt.Errorf("write managed ssh config: %w", err)
 		}
