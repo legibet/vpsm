@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 
 	"vpsm/internal/config"
@@ -23,7 +22,6 @@ type managedHostStore interface {
 	Upsert(host sshconfig.ImportedHost) error
 	UpsertOverlay(host sshconfig.ImportedHost) error
 	Delete(alias string) error
-	HasAliasConflict(alias string) (bool, error)
 }
 
 // secretStore is the keychain mechanics shared by passwords and passphrases:
@@ -601,11 +599,11 @@ func (s HostService) ensureManagedAliasAvailable(alias string) error {
 		return fmt.Errorf("managed host %q already exists", alias)
 	}
 
-	conflict, err := s.managedHosts.HasAliasConflict(alias)
+	_, exists, err := s.managedHosts.LookupSystemBase(alias)
 	if err != nil {
 		return err
 	}
-	if conflict {
+	if exists {
 		return fmt.Errorf("alias %q already exists in your SSH config outside ~/.ssh/vpsm.conf", alias)
 	}
 
@@ -753,29 +751,6 @@ func (s fileManagedHostStore) Delete(alias string) error {
 	return sshconfig.DeleteManagedHost(s.paths.ManagedConfigPath, alias)
 }
 
-func (s fileManagedHostStore) HasAliasConflict(alias string) (bool, error) {
-	alias = NormalizeAlias(alias)
-	if alias == "" {
-		return false, nil
-	}
-
-	imported, err := sshconfig.ParsePath(s.paths.SSHConfigPath)
-	if err != nil {
-		return false, err
-	}
-	for _, host := range imported {
-		if host.Alias != alias {
-			continue
-		}
-		if samePath(host.Source, s.paths.ManagedConfigPath) {
-			continue
-		}
-		return true, nil
-	}
-
-	return false, nil
-}
-
 type systemPasswordStore struct{}
 
 func (systemPasswordStore) GetIfExists(alias string) (string, bool, error) {
@@ -821,8 +796,4 @@ func splitForwardValue(value string) []string {
 		return nil
 	}
 	return result
-}
-
-func samePath(left, right string) bool {
-	return filepath.Clean(left) == filepath.Clean(right)
 }
