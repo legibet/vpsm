@@ -113,10 +113,11 @@ func InstallPublicKeyWithCredentials(ctx context.Context, host model.Host, creds
 	}
 
 	extraArgs := []string{installAuthorizedKeyScript}
-	cmd, err := buildSSHCommandContext(ctx, host, creds, extraArgs)
+	cmd, cleanup, err := buildSSHCommandContext(ctx, host, creds, extraArgs)
 	if err != nil {
 		return err
 	}
+	defer cleanup()
 	cmd.Stdin = strings.NewReader(publicKey + "\n")
 
 	if output, err := cmd.CombinedOutput(); err != nil {

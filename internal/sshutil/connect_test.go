@@ -1,9 +1,11 @@
 package sshutil
 
 import (
-	"context"
+	"encoding/hex"
+	"net"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"vpsm/internal/model"
@@ -106,10 +108,54 @@ func TestBuildArgsIncludesIdentityFile(t *testing.T) {
 	}
 }
 
+func assertAskpassEnv(t *testing.T, env []string, forbiddenSecrets ...string) {
+	t.Helper()
+
+	var (
+		hasAskpass     bool
+		hasAskpassMode bool
+		brokerAddr     string
+		brokerToken    string
+	)
+	for _, entry := range env {
+		key, val, _ := strings.Cut(entry, "=")
+		switch key {
+		case "SSH_ASKPASS":
+			hasAskpass = val != ""
+		case askpassModeEnv:
+			hasAskpassMode = val == "1"
+		case askpassAddrEnv:
+			brokerAddr = val
+		case askpassTokenEnv:
+			brokerToken = val
+		case "VPSM_SSH_PASSWORD", "VPSM_SSH_PASSPHRASE":
+			t.Fatalf("cmd.Env must not contain plaintext secret env var %q", key)
+		}
+
+		for _, secret := range forbiddenSecrets {
+			if secret != "" && strings.Contains(entry, secret) {
+				t.Fatalf("cmd.Env leaked plaintext secret in %q", key)
+			}
+		}
+	}
+
+	if !hasAskpass || !hasAskpassMode {
+		t.Fatalf("expected SSH_ASKPASS and %s=1 in cmd.Env", askpassModeEnv)
+	}
+	host, port, err := net.SplitHostPort(brokerAddr)
+	if err != nil || host != "127.0.0.1" || port == "" {
+		t.Fatalf("expected loopback broker address in %s, got %q (err=%v)", askpassAddrEnv, brokerAddr, err)
+	}
+	decodedToken, err := hex.DecodeString(brokerToken)
+	if err != nil || len(decodedToken) != askpassTokenBytes {
+		t.Fatalf("expected %d-byte hex token in %s, got len=%d (err=%v)", askpassTokenBytes, askpassTokenEnv, len(decodedToken), err)
+	}
+}
+
 func TestBuildCommandWithCredentialsUsesAskpassForPassword(t *testing.T) {
 	t.Parallel()
 
-	cmd, err := BuildCommandWithCredentials(context.Background(), model.Host{
+	cmd, cleanup, err := BuildCommandWithCredentials(t.Context(), model.Host{
 		Alias:    "demo",
 		HostName: "10.0.0.5",
 		User:     "root",
@@ -117,6 +163,7 @@ func TestBuildCommandWithCredentialsUsesAskpassForPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build command: %v", err)
 	}
+	defer cleanup()
 
 	if filepath.Base(cmd.Path) != "ssh" {
 		t.Fatalf("expected ssh command, got %q", cmd.Path)
@@ -125,33 +172,13 @@ func TestBuildCommandWithCredentialsUsesAskpassForPassword(t *testing.T) {
 		t.Fatalf("expected preferred authentications option, got %#v", cmd.Args)
 	}
 
-	hasAskpass := false
-	hasAskpassMode := false
-	hasPassword := false
-	hasPassphrase := false
-	for _, entry := range cmd.Env {
-		if len(entry) > len("SSH_ASKPASS=") && entry[:len("SSH_ASKPASS=")] == "SSH_ASKPASS=" {
-			hasAskpass = true
-		}
-		if entry == "VPSM_SSH_ASKPASS=1" {
-			hasAskpassMode = true
-		}
-		if entry == "VPSM_SSH_PASSWORD=s3cr3t" {
-			hasPassword = true
-		}
-		if len(entry) >= len("VPSM_SSH_PASSPHRASE=") && entry[:len("VPSM_SSH_PASSPHRASE=")] == "VPSM_SSH_PASSPHRASE=" {
-			hasPassphrase = true
-		}
-	}
-	if !hasAskpass || !hasAskpassMode || !hasPassword || !hasPassphrase {
-		t.Fatalf("expected askpass env with mode, password and passphrase vars, got %#v", cmd.Env)
-	}
+	assertAskpassEnv(t, cmd.Env, "s3cr3t")
 }
 
 func TestBuildCommandWithCredentialsUsesAskpassForPassphraseOnly(t *testing.T) {
 	t.Parallel()
 
-	cmd, err := BuildCommandWithCredentials(context.Background(), model.Host{
+	cmd, cleanup, err := BuildCommandWithCredentials(t.Context(), model.Host{
 		Alias:    "demo",
 		HostName: "10.0.0.5",
 		User:     "root",
@@ -159,49 +186,31 @@ func TestBuildCommandWithCredentialsUsesAskpassForPassphraseOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build command: %v", err)
 	}
+	defer cleanup()
 
-	hasPassphrase := false
-	for _, entry := range cmd.Env {
-		if entry == "VPSM_SSH_PASSPHRASE=my-passphrase" {
-			hasPassphrase = true
-		}
-	}
-	if !hasPassphrase {
-		t.Fatal("expected VPSM_SSH_PASSPHRASE env var")
-	}
+	assertAskpassEnv(t, cmd.Env, "my-passphrase")
 }
 
 func TestBuildCommandWithCredentialsBothPasswordAndPassphrase(t *testing.T) {
 	t.Parallel()
 
-	cmd, err := BuildCommandWithCredentials(context.Background(), model.Host{
+	cmd, cleanup, err := BuildCommandWithCredentials(t.Context(), model.Host{
 		Alias:    "demo",
 		HostName: "10.0.0.5",
 		User:     "root",
-	}, AuthCredentials{Password: "pw", Passphrase: "pp"})
+	}, AuthCredentials{Password: "pw-secret-val", Passphrase: "pp-secret-val"})
 	if err != nil {
 		t.Fatalf("build command: %v", err)
 	}
+	defer cleanup()
 
-	hasPassword := false
-	hasPassphrase := false
-	for _, entry := range cmd.Env {
-		if entry == "VPSM_SSH_PASSWORD=pw" {
-			hasPassword = true
-		}
-		if entry == "VPSM_SSH_PASSPHRASE=pp" {
-			hasPassphrase = true
-		}
-	}
-	if !hasPassword || !hasPassphrase {
-		t.Fatal("expected both VPSM_SSH_PASSWORD and VPSM_SSH_PASSPHRASE env vars")
-	}
+	assertAskpassEnv(t, cmd.Env, "pw-secret-val", "pp-secret-val")
 }
 
 func TestBuildSSHCommandContextIncludesExtraArgs(t *testing.T) {
 	t.Parallel()
 
-	cmd, err := buildSSHCommandContext(context.Background(), model.Host{
+	cmd, cleanup, err := buildSSHCommandContext(t.Context(), model.Host{
 		Alias:    "demo",
 		HostName: "10.0.0.5",
 		User:     "root",
@@ -209,16 +218,18 @@ func TestBuildSSHCommandContextIncludesExtraArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build remote command: %v", err)
 	}
+	defer cleanup()
 
 	if got := cmd.Args[len(cmd.Args)-1]; got != "echo hello" {
 		t.Fatalf("expected remote command at the end, got %q", got)
 	}
+	assertAskpassEnv(t, cmd.Env, "s3cr3t")
 }
 
 func TestBuildSubsystemCommandWithCredentialsIncludesSubsystemRequest(t *testing.T) {
 	t.Parallel()
 
-	cmd, err := BuildSubsystemCommandWithCredentials(context.Background(), model.Host{
+	cmd, cleanup, err := BuildSubsystemCommandWithCredentials(t.Context(), model.Host{
 		Alias:    "demo",
 		HostName: "10.0.0.5",
 		User:     "root",
@@ -226,8 +237,10 @@ func TestBuildSubsystemCommandWithCredentialsIncludesSubsystemRequest(t *testing
 	if err != nil {
 		t.Fatalf("build subsystem command: %v", err)
 	}
+	defer cleanup()
 
 	if got := cmd.Args[len(cmd.Args)-2:]; !reflect.DeepEqual(got, []string{"-s", "sftp"}) {
 		t.Fatalf("expected subsystem args at the end, got %#v", got)
 	}
+	assertAskpassEnv(t, cmd.Env, "s3cr3t")
 }

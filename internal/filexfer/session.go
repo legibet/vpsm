@@ -25,10 +25,11 @@ type RemoteFS struct {
 }
 
 func OpenRemoteFSWithCredentials(ctx context.Context, host model.Host, creds sshutil.AuthCredentials) (*RemoteFS, error) {
-	cmd, err := sshutil.BuildSubsystemCommandWithCredentials(ctx, host, creds, "sftp")
+	cmd, cleanup, err := sshutil.BuildSubsystemCommandWithCredentials(ctx, host, creds, "sftp")
 	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
