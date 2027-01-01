@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type ImportedHost struct {
@@ -319,11 +320,30 @@ func sanitizeLine(line string) string {
 	return strings.TrimSpace(builder.String())
 }
 
+// parseValues splits directive arguments on whitespace outside quotes. Like
+// OpenSSH, it accepts both single and double quotes.
 func parseValues(raw string) []string {
-	parts := strings.Fields(raw)
-	values := make([]string, 0, len(parts))
-	for _, part := range parts {
-		values = append(values, strings.Trim(part, `"'`))
+	var values []string
+	var current strings.Builder
+	var quote rune
+
+	for _, r := range raw {
+		switch {
+		case r == quote:
+			quote = 0
+		case quote == 0 && (r == '"' || r == '\''):
+			quote = r
+		case quote == 0 && unicode.IsSpace(r):
+			if current.Len() > 0 {
+				values = append(values, current.String())
+				current.Reset()
+			}
+		default:
+			current.WriteRune(r)
+		}
+	}
+	if current.Len() > 0 {
+		values = append(values, current.String())
 	}
 	return values
 }

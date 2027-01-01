@@ -3,6 +3,7 @@ package sshconfig
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -239,5 +240,15 @@ func TestLookupPathExcludingSkipsManagedOverlayFile(t *testing.T) {
 	}
 	if host.Source != mainPath {
 		t.Fatalf("expected source %q, got %q", mainPath, host.Source)
+	}
+}
+
+func TestParseValuesHandlesQuotes(t *testing.T) {
+	t.Parallel()
+
+	got := parseValues(`plain "double quoted" 'single quoted' "it's"`)
+	want := []string{"plain", "double quoted", "single quoted", "it's"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected %q, got %q", want, got)
 	}
 }

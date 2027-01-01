@@ -30,7 +30,7 @@ func EnsureManagedConfig(mainConfigPath, managedConfigPath string) error {
 		return fmt.Errorf("create ssh config dir: %w", err)
 	}
 
-	includeLine := "Include " + managedConfigPath + "\n"
+	includeLine := "Include " + quotePath(managedConfigPath) + "\n"
 	content, err := os.ReadFile(mainConfigPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -130,6 +130,9 @@ func validateHost(host ImportedHost) error {
 	// 0 means unset.
 	if host.Port < 0 || host.Port > 65535 {
 		return fmt.Errorf("port must be between 1 and 65535")
+	}
+	if strings.Contains(host.IdentityFile, `"`) {
+		return fmt.Errorf("identity file must not contain double quotes")
 	}
 	values := slices.Concat(
 		[]string{host.HostName, host.User, host.IdentityFile, host.ProxyJump, host.ProxyCommand, host.ForwardAgent},
@@ -288,7 +291,7 @@ func writeFullBlock(b *strings.Builder, host ImportedHost) {
 	if host.Port != 22 {
 		writeDirective(b, "Port", strconv.Itoa(host.Port))
 	}
-	writeDirective(b, "IdentityFile", host.IdentityFile)
+	writeDirective(b, "IdentityFile", quotePath(host.IdentityFile))
 	writeDirective(b, "ProxyJump", host.ProxyJump)
 	writeDirective(b, "ProxyCommand", host.ProxyCommand)
 	writeDirective(b, "ForwardAgent", host.ForwardAgent)
@@ -320,7 +323,7 @@ func writeOverlayBlock(b *strings.Builder, host ImportedHost) {
 		writeDirective(b, "Port", strconv.Itoa(host.Port))
 	}
 	if host.IdentityFile != "" {
-		writeDirective(b, "IdentityFile", host.IdentityFile)
+		writeDirective(b, "IdentityFile", quotePath(host.IdentityFile))
 		b.WriteString("  IdentitiesOnly yes\n")
 	}
 	writeDirective(b, "ProxyJump", host.ProxyJump)
@@ -337,6 +340,14 @@ func writeDirective(b *strings.Builder, name, value string) {
 	b.WriteByte(' ')
 	b.WriteString(value)
 	b.WriteByte('\n')
+}
+
+// quotePath quotes a path that SSH config would otherwise split or cut short.
+func quotePath(path string) string {
+	if strings.ContainsAny(path, " \t'#") {
+		return `"` + path + `"`
+	}
+	return path
 }
 
 func normalizeManagedDisplayName(value string) string {

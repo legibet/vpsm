@@ -377,6 +377,7 @@ func TestUpsertManagedHostRejectsInvalidValues(t *testing.T) {
 		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", Port: -1}, "between 1 and 65535"},
 		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", Port: 65536}, "between 1 and 65535"},
 		{ImportedHost{Alias: "prod", HostName: "203.0.113.10\nProxyCommand id"}, "line breaks"},
+		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", IdentityFile: `/tmp/bad"key`}, "double quotes"},
 		{ImportedHost{Alias: "prod", HostName: "203.0.113.10", LocalForward: []string{"8080 localhost:80\nProxyCommand id"}}, "line breaks"},
 	}
 	for _, tc := range tests {
@@ -465,5 +466,43 @@ func TestUpsertOverlayUpdatesExistingEntry(t *testing.T) {
 	}
 	if strings.Contains(text, "User initial") {
 		t.Fatalf("expected previous User directive to be replaced, got %q", text)
+	}
+}
+
+func TestManagedConfigSupportsPathsWithSpaces(t *testing.T) {
+	t.Parallel()
+
+	sshDir := filepath.Join(t.TempDir(), "Jane O'Doe", ".ssh")
+	mainPath := filepath.Join(sshDir, "config")
+	managedPath := filepath.Join(sshDir, "vpsm.conf")
+	keyPath := filepath.Join(sshDir, "id #1")
+
+	// The second call must recognize the quoted include instead of adding another.
+	for range 2 {
+		if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+			t.Fatalf("ensure managed config: %v", err)
+		}
+	}
+	content, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Fatalf("read main config: %v", err)
+	}
+	if want := `Include "` + managedPath + "\"\n"; string(content) != want {
+		t.Fatalf("expected main config %q, got %q", want, content)
+	}
+
+	if err := UpsertManagedHost(managedPath, ImportedHost{Alias: "lab", HostName: "203.0.113.10", IdentityFile: keyPath}); err != nil {
+		t.Fatalf("upsert managed host: %v", err)
+	}
+	if err := UpsertOverlay(managedPath, ImportedHost{Alias: "prod", IdentityFile: keyPath}); err != nil {
+		t.Fatalf("upsert overlay: %v", err)
+	}
+
+	hosts, err := ParsePath(mainPath)
+	if err != nil {
+		t.Fatalf("parse main config: %v", err)
+	}
+	if len(hosts) != 2 || hosts[0].IdentityFile != keyPath || hosts[1].IdentityFile != keyPath {
+		t.Fatalf("expected both hosts to keep identity file %q, got %+v", keyPath, hosts)
 	}
 }
