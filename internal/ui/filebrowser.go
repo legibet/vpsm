@@ -468,8 +468,6 @@ func (m fileBrowserModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var cmd tea.Cmd
 			m.prompt.input, cmd = m.prompt.input.Update(msg)
 			return m, cmd
-		default:
-			return m, nil
 		}
 	}
 
@@ -1090,7 +1088,7 @@ func (m fileBrowserModel) renderFilePane(pane filePane, width, height int) strin
 		rightMeta = fmt.Sprintf("%d/%d", len(pane.entries), len(pane.allEntries))
 	}
 	titleLine := joinAligned(titleStyle.Render(title), metaStyle.Render(rightMeta), contentWidth)
-	pathLine := metaStyle.Render(truncatePath(pathLabel, contentWidth))
+	pathLine := metaStyle.Render(ansi.Truncate(pathLabel, contentWidth, "…"))
 	searchLine := m.renderFileSearchLine(pane, contentWidth)
 
 	rows := []string{titleLine, pathLine, searchLine}
@@ -1144,7 +1142,7 @@ func (m fileBrowserModel) renderFileEntry(pane filePane, item filexfer.Entry, wi
 	name := item.DisplayName()
 	meta := formatEntryMeta(item)
 	leftMax := max(width-lipgloss.Width(prefix)-lipgloss.Width(meta)-1, 4)
-	name = truncatePath(name, leftMax)
+	name = ansi.Truncate(name, leftMax, "…")
 
 	left := prefix + nameStyle.Render(name)
 	return joinAligned(left, metaStyle.Render(meta), width)
@@ -1378,19 +1376,6 @@ func (m fileBrowserModel) entriesViewportHeight() int {
 func joinAligned(left, right string, width int) string {
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 1)
 	return left + strings.Repeat(" ", gap) + right
-}
-
-func truncatePath(value string, width int) string {
-	if width < 1 {
-		return ""
-	}
-	if ansi.StringWidth(value) <= width {
-		return value
-	}
-	if width == 1 {
-		return "…"
-	}
-	return ansi.Truncate(value, width, "…")
 }
 
 func formatEntryMeta(entry filexfer.Entry) string {

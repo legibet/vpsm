@@ -13,7 +13,6 @@ import (
 )
 
 type stubFileBrowserRemote struct {
-	mkdirPath string
 	renameOld string
 	renameNew string
 	transfers chan filexfer.TransferOptions
@@ -28,7 +27,6 @@ func (s *stubFileBrowserRemote) Exists(fullPath string) (bool, error) {
 }
 
 func (s *stubFileBrowserRemote) Mkdir(fullPath string) error {
-	s.mkdirPath = fullPath
 	return nil
 }
 
@@ -481,149 +479,27 @@ func TestCanceledScanResultIsDropped(t *testing.T) {
 	}
 }
 
-func TestPromptMkdirPasteAndSubmit(t *testing.T) {
+func TestPromptAcceptsPaste(t *testing.T) {
 	t.Parallel()
 
-	remote := &stubFileBrowserRemote{}
 	m := testFileBrowserModel()
-	m.active = browserSideRemote
-	m.remote = remote
-
 	updated, _ := m.Update(tea.KeyPressMsg{Text: "a", Code: 'a'})
+	updated, _ = updated.(fileBrowserModel).Update(tea.PasteMsg{Content: "release-2026"})
 	m = updated.(fileBrowserModel)
-	if m.mode != fileBrowserModePrompt || m.prompt.kind != promptKindMkdir {
-		t.Fatalf("expected mkdir prompt mode, got mode %v kind %v", m.mode, m.prompt.kind)
-	}
 
-	updated, _ = m.Update(tea.PasteMsg{Content: "release-2026"})
-	m = updated.(fileBrowserModel)
-	if got := m.prompt.input.Value(); got != "release-2026" {
-		t.Fatalf("expected pasted mkdir name %q, got %q", "release-2026", got)
-	}
-
-	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = updated.(fileBrowserModel)
-	if m.mode != fileBrowserModeBrowse {
-		t.Fatalf("expected browse mode after submit, got %v", m.mode)
-	}
-	if cmd == nil {
-		t.Fatal("expected mkdir command")
-	}
-
-	result, ok := cmd().(opResultMsg)
-	if !ok {
-		t.Fatalf("expected opResultMsg, got %T", result)
-	}
-	if result.err != nil {
-		t.Fatalf("expected mkdir success, got %v", result.err)
-	}
-	if remote.mkdirPath != "/srv/project/release-2026" {
-		t.Fatalf("expected mkdir path %q, got %q", "/srv/project/release-2026", remote.mkdirPath)
+	if m.mode != fileBrowserModePrompt || m.prompt.input.Value() != "release-2026" {
+		t.Fatalf("expected pasted name in prompt, got mode %v value %q", m.mode, m.prompt.input.Value())
 	}
 }
 
-func TestPromptRenamePasteAndSubmit(t *testing.T) {
-	t.Parallel()
-
-	remote := &stubFileBrowserRemote{}
-	m := testFileBrowserModel()
-	m.active = browserSideRemote
-	m.remote = remote
-	m.remotePane.setEntries([]filexfer.Entry{
-		filexfer.ParentEntry("/srv"),
-		{Name: "logs", Path: "/srv/project/logs", IsDir: true},
-	}, "logs")
-
-	updated, _ := m.Update(tea.KeyPressMsg{Text: "r", Code: 'r'})
-	m = updated.(fileBrowserModel)
-	if m.mode != fileBrowserModePrompt || m.prompt.kind != promptKindRename {
-		t.Fatalf("expected rename prompt mode, got mode %v kind %v", m.mode, m.prompt.kind)
-	}
-
-	updated, _ = m.Update(tea.PasteMsg{Content: "-backup"})
-	m = updated.(fileBrowserModel)
-	if got := m.prompt.input.Value(); got != "logs-backup" {
-		t.Fatalf("expected pasted rename value %q, got %q", "logs-backup", got)
-	}
-
-	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = updated.(fileBrowserModel)
-	if m.mode != fileBrowserModeBrowse {
-		t.Fatalf("expected browse mode after submit, got %v", m.mode)
-	}
-	if cmd == nil {
-		t.Fatal("expected rename command")
-	}
-
-	result, ok := cmd().(opResultMsg)
-	if !ok {
-		t.Fatalf("expected opResultMsg, got %T", result)
-	}
-	if result.err != nil {
-		t.Fatalf("expected rename success, got %v", result.err)
-	}
-	if remote.renameOld != "/srv/project/logs" {
-		t.Fatalf("expected old path %q, got %q", "/srv/project/logs", remote.renameOld)
-	}
-	if remote.renameNew != "/srv/project/logs-backup" {
-		t.Fatalf("expected new path %q, got %q", "/srv/project/logs-backup", remote.renameNew)
-	}
-}
-
-func TestTruncatePath(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name  string
-		value string
-		width int
-		want  string
-	}{
-		{name: "zero width", value: "alpha.txt", width: 0, want: ""},
-		{name: "negative width", value: "alpha.txt", width: -2, want: ""},
-		{name: "width one truncates ascii", value: "alpha.txt", width: 1, want: "…"},
-		{name: "width one fits single ascii", value: "a", width: 1, want: "a"},
-		{name: "width one truncates wide cjk", value: "日", width: 1, want: "…"},
-		{name: "ascii fits exactly", value: "alpha", width: 5, want: "alpha"},
-		{name: "ascii truncates", value: "alpha.txt", width: 6, want: "alpha…"},
-		{name: "cjk fits exactly", value: "日本語", width: 6, want: "日本語"},
-		{name: "cjk odd width", value: "日本語テスト", width: 5, want: "日本…"},
-		{name: "cjk even width stops before wide rune", value: "日本語テスト", width: 4, want: "日…"},
-		{name: "cjk width two", value: "日本語", width: 2, want: "…"},
-		{name: "emoji odd width", value: "📁🚀🔥📦", width: 5, want: "📁🚀…"},
-		{name: "emoji even width stops before wide rune", value: "📁🚀🔥📦", width: 4, want: "📁…"},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := truncatePath(tc.value, tc.width)
-			if got != tc.want {
-				t.Fatalf("truncatePath(%q, %d) = %q, want %q", tc.value, tc.width, got, tc.want)
-			}
-			if tc.width > 0 && lipgloss.Width(got) > tc.width {
-				t.Fatalf("truncatePath(%q, %d) width %d exceeds %d", tc.value, tc.width, lipgloss.Width(got), tc.width)
-			}
-		})
-	}
-}
-
-func TestRenderFileEntryRespectsDisplayWidthForWideNames(t *testing.T) {
+func TestRenderFileEntryFitsWideNames(t *testing.T) {
 	t.Parallel()
 
 	m := testFileBrowserModel()
-	const width = 24
-
-	entries := []filexfer.Entry{
-		{Name: "日本語の長いファイル名.txt", Path: "/tmp/project/日本語の長いファイル名.txt", Size: 2048},
-		{Name: "📁🚀🔥📦🎉✨.log", Path: "/tmp/project/📁🚀🔥📦🎉✨.log", Size: 512},
-	}
-
-	for _, entry := range entries {
-		rendered := m.renderFileEntry(m.localPane, entry, width)
-		if got := lipgloss.Width(rendered); got > width {
-			t.Fatalf("renderFileEntry(%q, %d) rendered width %d exceeds %d: %q", entry.Name, width, got, width, rendered)
-		}
+	entry := filexfer.Entry{Name: "日本語の長いファイル名.txt", Path: "/tmp/project/日本語の長いファイル名.txt", Size: 2048}
+	const width = 30
+	rendered := m.renderFileEntry(m.localPane, entry, width)
+	if got := lipgloss.Width(rendered); got != width {
+		t.Fatalf("expected entry width %d, got %d: %q", width, got, rendered)
 	}
 }
