@@ -252,3 +252,151 @@ func TestParseValuesHandlesQuotes(t *testing.T) {
 		t.Fatalf("expected %q, got %q", want, got)
 	}
 }
+
+func TestParsePathSkipsIncludeDirectoriesAndSymlinks(t *testing.T) {
+	t.Parallel()
+
+	tempDir := t.TempDir()
+	mainPath := filepath.Join(tempDir, "config")
+	includeDir := filepath.Join(tempDir, "conf.d")
+	subDir := filepath.Join(includeDir, "subdir")
+	targetDir := filepath.Join(tempDir, "external-dir")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatalf("mkdir target dir: %v", err)
+	}
+	if err := os.Symlink(targetDir, filepath.Join(includeDir, "dir-link")); err != nil {
+		t.Fatalf("create symlink to dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(includeDir, "servers.conf"), []byte(strings.Join([]string{
+		"Host demo",
+		"  HostName 10.0.0.20",
+		"  User deploy",
+		"",
+	}, "\n")), 0o644); err != nil {
+		t.Fatalf("write include file: %v", err)
+	}
+	if err := os.WriteFile(mainPath, []byte("Include conf.d/*\n"), 0o644); err != nil {
+		t.Fatalf("write main config: %v", err)
+	}
+
+	hosts, err := ParsePath(mainPath)
+	if err != nil {
+		t.Fatalf("parse path: %v", err)
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("expected 1 host, got %d (%+v)", len(hosts), hosts)
+	}
+	if hosts[0].Alias != "demo" || hosts[0].HostName != "10.0.0.20" || hosts[0].User != "deploy" {
+		t.Fatalf("unexpected host: %+v", hosts[0])
+	}
+}
+
+func TestParsePathFlushesActiveHostBeforeInclude(t *testing.T) {
+	t.Parallel()
+
+	tempDir := t.TempDir()
+	mainPath := filepath.Join(tempDir, "config")
+	includeDir := filepath.Join(tempDir, "conf.d")
+	if err := os.MkdirAll(includeDir, 0o755); err != nil {
+		t.Fatalf("mkdir include dir: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(includeDir, "override.conf"), []byte(strings.Join([]string{
+		"Host demo",
+		"  HostName 10.0.0.99",
+		"  User bob",
+		"  Port 2222",
+		"",
+	}, "\n")), 0o644); err != nil {
+		t.Fatalf("write include file: %v", err)
+	}
+
+	mainContent := strings.Join([]string{
+		"Host demo",
+		"  HostName 10.0.0.10",
+		"  Include conf.d/*.conf",
+		"  User alice",
+		"  IdentityFile ~/.ssh/id_demo",
+		"",
+	}, "\n")
+	if err := os.WriteFile(mainPath, []byte(mainContent), 0o644); err != nil {
+		t.Fatalf("write main config: %v", err)
+	}
+
+	hosts, err := ParsePath(mainPath)
+	if err != nil {
+		t.Fatalf("parse path: %v", err)
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("expected 1 host, got %d", len(hosts))
+	}
+
+	host := hosts[0]
+	if host.Alias != "demo" {
+		t.Fatalf("expected alias %q, got %q", "demo", host.Alias)
+	}
+	// Earlier HostName before Include wins over included HostName.
+	if host.HostName != "10.0.0.10" {
+		t.Fatalf("expected HostName %q, got %q", "10.0.0.10", host.HostName)
+	}
+	// Included User appears before trailing User in enclosing block, so included value wins.
+	if host.User != "bob" {
+		t.Fatalf("expected User %q, got %q", "bob", host.User)
+	}
+	// Missing Port filled from included block.
+	if host.Port != 2222 {
+		t.Fatalf("expected Port %d, got %d", 2222, host.Port)
+	}
+	// Directives after Include still apply to the enclosing Host block.
+	if host.IdentityFile != "~/.ssh/id_demo" {
+		t.Fatalf("expected IdentityFile %q, got %q", "~/.ssh/id_demo", host.IdentityFile)
+	}
+}
+
+func TestParsePathResetsPendingOverlayBeforeInclude(t *testing.T) {
+	t.Parallel()
+
+	tempDir := t.TempDir()
+	mainPath := filepath.Join(tempDir, "config")
+	includeDir := filepath.Join(tempDir, "conf.d")
+	if err := os.MkdirAll(includeDir, 0o755); err != nil {
+		t.Fatalf("mkdir include dir: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(includeDir, "extra.conf"), []byte(strings.Join([]string{
+		"Host extra",
+		"  HostName 10.0.0.30",
+		"",
+	}, "\n")), 0o644); err != nil {
+		t.Fatalf("write include file: %v", err)
+	}
+
+	mainContent := strings.Join([]string{
+		"# vpsm-overlay",
+		"Include conf.d/*.conf",
+		"Host demo",
+		"  HostName 10.0.0.10",
+		"",
+	}, "\n")
+	if err := os.WriteFile(mainPath, []byte(mainContent), 0o644); err != nil {
+		t.Fatalf("write main config: %v", err)
+	}
+
+	hosts, err := ParsePath(mainPath)
+	if err != nil {
+		t.Fatalf("parse path: %v", err)
+	}
+	if len(hosts) != 2 {
+		t.Fatalf("expected 2 hosts, got %d", len(hosts))
+	}
+
+	if hosts[0].Alias != "demo" || hosts[0].Overlay {
+		t.Fatalf("expected demo not to inherit overlay flag, got %+v", hosts[0])
+	}
+	if hosts[1].Alias != "extra" || hosts[1].Overlay {
+		t.Fatalf("expected extra not to inherit overlay flag, got %+v", hosts[1])
+	}
+}

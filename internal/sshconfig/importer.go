@@ -132,6 +132,14 @@ func (p *parser) parseFile(path string) error {
 		_ = file.Close()
 	}()
 
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat ssh config %q: %w", absolutePath, err)
+	}
+	if info.IsDir() {
+		return nil
+	}
+
 	scanner := bufio.NewScanner(file)
 	current := hostBlock{}
 	pendingDisplayName := ""
@@ -206,7 +214,9 @@ func (p *parser) parseFile(path string) error {
 			pendingDisplayName = ""
 			pendingOverlay = false
 		case "include":
+			flush()
 			pendingDisplayName = ""
+			pendingOverlay = false
 			matches, err := resolveIncludes(absolutePath, parseValues(value))
 			if err != nil {
 				return err
