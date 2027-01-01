@@ -27,7 +27,7 @@ func ReadLocalDir(path string, showHidden bool) ([]Entry, error) {
 		entries = append(entries, entry)
 	}
 
-	SortEntries(entries)
+	sortEntries(entries)
 	return entries, nil
 }
 
@@ -45,7 +45,7 @@ func listLocalDir(path string) ([]Entry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("stat local entry %q: %w", fullPath, err)
 		}
-		entries = append(entries, EntryFromFileInfo(fullPath, info))
+		entries = append(entries, entryFromFileInfo(fullPath, info))
 	}
 	return entries, nil
 }

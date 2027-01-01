@@ -112,7 +112,7 @@ func (f *RemoteFS) ReadDir(ctx context.Context, dirPath string, showHidden bool)
 		entries = append(entries, entry)
 	}
 
-	SortEntries(entries)
+	sortEntries(entries)
 	return entries, nil
 }
 
@@ -125,7 +125,7 @@ func (f *RemoteFS) listDir(ctx context.Context, dirPath string) ([]Entry, error)
 
 	entries := make([]Entry, 0, len(items))
 	for _, item := range items {
-		entries = append(entries, EntryFromFileInfo(path.Join(dirPath, item.Name()), item))
+		entries = append(entries, entryFromFileInfo(path.Join(dirPath, item.Name()), item))
 	}
 	return entries, nil
 }

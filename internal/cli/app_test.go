@@ -176,7 +176,7 @@ func TestRunAnswersAskpassPrompts(t *testing.T) {
 }
 
 type testApp struct {
-	App
+	app
 	testPaths config.Paths
 }
 
@@ -193,7 +193,7 @@ func newTestApp(t *testing.T, ctx context.Context) testApp {
 	})
 
 	return testApp{
-		App:       NewApp(ctx, paths, st),
+		app:       newApp(ctx, paths, st),
 		testPaths: paths,
 	}
 }
