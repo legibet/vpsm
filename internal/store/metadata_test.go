@@ -93,6 +93,10 @@ func TestRenameHostMovesMetadataRow(t *testing.T) {
 	if err := st.MarkConnected(ctx, "old-alias"); err != nil {
 		t.Fatalf("mark connected: %v", err)
 	}
+	// A host removed outside vpsm leaves its row behind.
+	if _, err := st.SetFavorite(ctx, "new-alias", true); err != nil {
+		t.Fatalf("seed leftover row: %v", err)
+	}
 
 	if err := st.RenameHost(ctx, "old-alias", "new-alias"); err != nil {
 		t.Fatalf("rename host: %v", err)
@@ -111,6 +115,9 @@ func TestRenameHostMovesMetadataRow(t *testing.T) {
 	}
 	if host.LastConnectedAt == nil {
 		t.Fatal("expected metadata to be preserved on rename")
+	}
+	if host.Favorite {
+		t.Fatal("expected leftover favorite to be replaced on rename")
 	}
 }
 
