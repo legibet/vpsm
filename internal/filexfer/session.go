@@ -169,7 +169,7 @@ func (f *RemoteFS) replaceFile(oldPath, newPath string) error {
 		return nil
 	}
 
-	if err := f.client.Remove(newPath); err != nil && !isRemoteNotExist(err) {
+	if err := f.client.Remove(newPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove existing remote file %q: %w", newPath, err)
 	}
 	if err := f.client.Rename(oldPath, newPath); err != nil {
@@ -214,8 +214,4 @@ func (f *RemoteFS) clientWriter(path string, mode os.FileMode) (io.WriteCloser, 
 		}
 	}
 	return file, nil
-}
-
-func isRemoteNotExist(err error) bool {
-	return errors.Is(err, os.ErrNotExist)
 }

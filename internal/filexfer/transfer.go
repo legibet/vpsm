@@ -267,7 +267,7 @@ func (f *RemoteFS) transferItem(ctx context.Context, upload bool, item transferI
 	case item.kind == itemDir:
 		return os.MkdirAll(item.dst, 0o755)
 	case item.kind == itemSymlink && upload:
-		if err := f.client.Remove(item.dst); err != nil && !isRemoteNotExist(err) {
+		if err := f.client.Remove(item.dst); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove existing remote path %q: %w", item.dst, err)
 		}
 		return f.client.Symlink(item.linkTarget, item.dst)
@@ -309,7 +309,7 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 
 	cleanupTemp := func(baseErr error) error {
 		removeErr := f.client.Remove(tempPath)
-		if removeErr != nil && !isRemoteNotExist(removeErr) {
+		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			return errors.Join(baseErr, fmt.Errorf("cleanup remote temp file %q: %w", tempPath, removeErr))
 		}
 		return baseErr
