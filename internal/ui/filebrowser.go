@@ -32,7 +32,6 @@ type FileBrowserRemote interface {
 type FileBrowserOptions struct {
 	Context   context.Context
 	Alias     string
-	LocalDir  string
 	RemoteDir string
 	Remote    FileBrowserRemote
 }
@@ -329,13 +328,9 @@ func RunFileBrowser(options FileBrowserOptions) error {
 		ctx = context.Background()
 	}
 
-	localDir := strings.TrimSpace(options.LocalDir)
-	if localDir == "" {
-		dir, err := os.Getwd()
-		if err != nil {
-			return fmt.Errorf("resolve local working directory: %w", err)
-		}
-		localDir = dir
+	localDir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("resolve local working directory: %w", err)
 	}
 
 	m := fileBrowserModel{
@@ -355,7 +350,7 @@ func RunFileBrowser(options FileBrowserOptions) error {
 	m.remotePane.loading = true
 
 	program := tea.NewProgram(m)
-	_, err := program.Run()
+	_, err = program.Run()
 	return err
 }
 
