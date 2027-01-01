@@ -1123,10 +1123,6 @@ type formField struct {
 // scrollFormContent scrolls the joined body string so that focusLine is visible
 // within the given available height. Returns the (possibly trimmed) body.
 func scrollFormContent(body string, focusLine, availableHeight int) string {
-	if availableHeight <= 0 {
-		return ""
-	}
-
 	lines := strings.Split(body, "\n")
 	total := len(lines)
 	if total <= availableHeight {

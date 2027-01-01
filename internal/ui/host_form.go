@@ -441,41 +441,17 @@ func (f hostForm) view(styles styleSet, width, height int) string {
 	}
 
 	body := lipgloss.JoinVertical(lipgloss.Left, rows...)
-
 	availableHeight := height - styles.panelActive.GetVerticalFrameSize()
-	errMsg := strings.TrimSpace(f.errorText)
-	if errMsg == "" {
+
+	if strings.TrimSpace(f.errorText) == "" {
 		body = scrollFormContent(body, focusLine, availableHeight)
-		return styles.panelActive.Width(width).Height(height).Render(body)
+	} else {
+		// The error stays below the scrolled fields so it is visible from any field.
+		innerWidth := width - styles.panelActive.GetHorizontalFrameSize()
+		errorBlock := styles.errorText.Width(innerWidth).Render(f.errorText)
+		body = scrollFormContent(body, focusLine, max(availableHeight-lipgloss.Height(errorBlock), 1))
+		body = lipgloss.JoinVertical(lipgloss.Left, body, errorBlock)
 	}
 
-	errStyle := styles.errorText
-	if innerWidth := width - styles.panelActive.GetHorizontalFrameSize(); innerWidth > 0 {
-		errStyle = errStyle.Width(innerWidth)
-	}
-	errBlock := errStyle.Render(errMsg)
-	errHeight := lipgloss.Height(errBlock)
-	if maxErrLines := max(availableHeight-2, 1); errHeight > maxErrLines {
-		errBlock = strings.Join(strings.Split(errBlock, "\n")[:maxErrLines], "\n")
-		errHeight = maxErrLines
-	}
-
-	separatorHeight := 0
-	if !f.editMode && availableHeight-errHeight-1 >= 2 {
-		separatorHeight = 1
-	}
-
-	bodyHeight := max(availableHeight-errHeight-separatorHeight, 0)
-	body = scrollFormContent(body, focusLine, bodyHeight)
-
-	parts := make([]string, 0, 3)
-	if body != "" {
-		parts = append(parts, body)
-		if separatorHeight > 0 {
-			parts = append(parts, "")
-		}
-	}
-	parts = append(parts, errBlock)
-
-	return styles.panelActive.Width(width).Height(height).Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
+	return styles.panelActive.Width(width).Height(height).Render(body)
 }
