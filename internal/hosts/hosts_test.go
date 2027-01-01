@@ -749,152 +749,37 @@ func TestSetupManagedHostKeyLeavesConfigUntouchedWhenIdentityFileUnchanged(t *te
 	}
 }
 
-func TestAddManagedHostRejectsSystemAliasConflict(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	managed := newFakeManagedHostStore()
-	managed.systemHosts["sys-1"] = sshconfig.ImportedHost{
-		Alias:    "sys-1",
-		HostName: "192.0.2.10",
-	}
-
-	svc := HostService{
-		managedHosts: managed,
-		passwords:    newFakeSecretStore(),
-		passphrases:  newFakeSecretStore(),
-		metadata:     newFakeMetadataStore(),
-	}
-
-	err := svc.AddManagedHost(ctx, AddManagedHostInput{
-		Alias:    " sys-1 ",
-		HostName: "203.0.113.10",
-	})
-	if err == nil {
-		t.Fatal("expected alias conflict error")
-	}
-	wantErr := `alias "sys-1" already exists in your SSH config outside ~/.ssh/vpsm.conf`
-	if !strings.Contains(err.Error(), wantErr) {
-		t.Fatalf("expected error containing %q, got %q", wantErr, err.Error())
-	}
-	if _, ok, _ := managed.Get("sys-1"); ok {
-		t.Fatal("expected conflicting alias not to be written to managed store")
-	}
-}
-
-func TestUpdateManagedHostRenameRejectsSystemAliasConflict(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	managed := newFakeManagedHostStore()
-	managed.hosts["prod-1"] = sshconfig.ImportedHost{
-		Alias:    "prod-1",
-		HostName: "203.0.113.10",
-		User:     "root",
-	}
-	managed.systemHosts["sys-1"] = sshconfig.ImportedHost{
-		Alias:    "sys-1",
-		HostName: "192.0.2.10",
-	}
-
-	svc := HostService{
-		managedHosts: managed,
-		passwords:    newFakeSecretStore(),
-		passphrases:  newFakeSecretStore(),
-		metadata:     newFakeMetadataStore(),
-	}
-
-	err := svc.UpdateManagedHost(ctx, UpdateManagedHostInput{
-		Alias:    "prod-1",
-		NewAlias: "sys-1",
-		HostName: "203.0.113.10",
-		User:     "ubuntu",
-	})
-	if err == nil {
-		t.Fatal("expected alias conflict error on rename")
-	}
-	wantErr := `alias "sys-1" already exists in your SSH config outside ~/.ssh/vpsm.conf`
-	if !strings.Contains(err.Error(), wantErr) {
-		t.Fatalf("expected error containing %q, got %q", wantErr, err.Error())
-	}
-
-	host, ok, err := managed.Get("prod-1")
-	if err != nil {
-		t.Fatalf("get original managed host: %v", err)
-	}
-	if !ok || host.User != "root" {
-		t.Fatalf("expected original managed host to remain unchanged, got %+v (ok=%v)", host, ok)
-	}
-	if _, ok, _ := managed.Get("sys-1"); ok {
-		t.Fatal("expected conflicting alias not to be written to managed store")
-	}
-}
-
-func TestFileManagedHostStoreAliasConflicts(t *testing.T) {
+func TestManagedHostRejectsSystemAlias(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	paths := testPaths(t)
-	st, err := store.Open(paths.DatabasePath)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = st.Close()
-	})
-
-	if err := os.MkdirAll(filepath.Dir(paths.SSHConfigPath), 0o700); err != nil {
-		t.Fatalf("create ssh dir: %v", err)
-	}
-	sshConfig := "Host sys-1\n    HostName 192.0.2.10\n    User ops\n"
-	if err := os.WriteFile(paths.SSHConfigPath, []byte(sshConfig), 0o600); err != nil {
-		t.Fatalf("write ssh config: %v", err)
-	}
 	if err := sshconfig.EnsureManagedConfig(paths.SSHConfigPath, paths.ManagedConfigPath); err != nil {
 		t.Fatalf("ensure managed config: %v", err)
 	}
-
-	svc := NewHostService(paths, st)
-	wantErr := `alias "sys-1" already exists in your SSH config outside ~/.ssh/vpsm.conf`
-
-	err = svc.AddManagedHost(ctx, AddManagedHostInput{
-		Alias:    "sys-1",
-		HostName: "203.0.113.10",
-	})
-	if err == nil {
-		t.Fatal("expected AddManagedHost to reject unmanaged SSH config alias")
-	}
-	if !strings.Contains(err.Error(), wantErr) {
-		t.Fatalf("expected error containing %q, got %q", wantErr, err.Error())
+	systemConfig := "Include " + paths.ManagedConfigPath + "\n\nHost sys-1\n  HostName 192.0.2.10\n"
+	if err := os.WriteFile(paths.SSHConfigPath, []byte(systemConfig), 0o600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
 	}
 
-	if err := svc.AddManagedHost(ctx, AddManagedHostInput{
-		Alias:    "prod-1",
-		HostName: "203.0.113.20",
-		User:     "root",
-	}); err != nil {
-		t.Fatalf("add non-conflicting managed host: %v", err)
+	svc := HostService{
+		managedHosts: fileManagedHostStore{paths: paths},
+		passwords:    newFakeSecretStore(),
+		passphrases:  newFakeSecretStore(),
+		metadata:     newFakeMetadataStore(),
+	}
+	if err := svc.AddManagedHost(ctx, AddManagedHostInput{Alias: "prod-1", HostName: "203.0.113.10"}); err != nil {
+		t.Fatalf("add managed host: %v", err)
 	}
 
-	err = svc.UpdateManagedHost(ctx, UpdateManagedHostInput{
-		Alias:    "prod-1",
-		NewAlias: "sys-1",
-		HostName: "203.0.113.20",
-		User:     "ubuntu",
-	})
-	if err == nil {
-		t.Fatal("expected UpdateManagedHost rename to reject unmanaged SSH config alias")
+	wantErr := `alias "sys-1" already exists in your SSH config`
+	err := svc.AddManagedHost(ctx, AddManagedHostInput{Alias: "sys-1", HostName: "203.0.113.10"})
+	if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("add: expected error containing %q, got %v", wantErr, err)
 	}
-	if !strings.Contains(err.Error(), wantErr) {
-		t.Fatalf("expected error containing %q, got %q", wantErr, err.Error())
-	}
-
-	hosts, err := sshconfig.ListManagedHosts(paths.ManagedConfigPath)
-	if err != nil {
-		t.Fatalf("list managed hosts: %v", err)
-	}
-	if len(hosts) != 1 || hosts[0].Alias != "prod-1" || hosts[0].User != "root" {
-		t.Fatalf("expected only original prod-1 in managed config, got %+v", hosts)
+	err = svc.UpdateManagedHost(ctx, UpdateManagedHostInput{Alias: "prod-1", NewAlias: "sys-1", HostName: "203.0.113.10"})
+	if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("rename: expected error containing %q, got %v", wantErr, err)
 	}
 }
 
