@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"vpsm/internal/config"
@@ -747,6 +749,40 @@ func TestSetupManagedHostKeyLeavesConfigUntouchedWhenIdentityFileUnchanged(t *te
 	}
 }
 
+func TestManagedHostRejectsSystemAlias(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	paths := testPaths(t)
+	if err := sshconfig.EnsureManagedConfig(paths.SSHConfigPath, paths.ManagedConfigPath); err != nil {
+		t.Fatalf("ensure managed config: %v", err)
+	}
+	systemConfig := "Include " + paths.ManagedConfigPath + "\n\nHost sys-1\n  HostName 192.0.2.10\n"
+	if err := os.WriteFile(paths.SSHConfigPath, []byte(systemConfig), 0o600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
+	}
+
+	svc := HostService{
+		managedHosts: fileManagedHostStore{paths: paths},
+		passwords:    newFakeSecretStore(),
+		passphrases:  newFakeSecretStore(),
+		metadata:     newFakeMetadataStore(),
+	}
+	if err := svc.AddManagedHost(ctx, AddManagedHostInput{Alias: "prod-1", HostName: "203.0.113.10"}); err != nil {
+		t.Fatalf("add managed host: %v", err)
+	}
+
+	wantErr := `alias "sys-1" already exists in your SSH config`
+	err := svc.AddManagedHost(ctx, AddManagedHostInput{Alias: "sys-1", HostName: "203.0.113.10"})
+	if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("add: expected error containing %q, got %v", wantErr, err)
+	}
+	err = svc.UpdateManagedHost(ctx, UpdateManagedHostInput{Alias: "prod-1", NewAlias: "sys-1", HostName: "203.0.113.10"})
+	if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("rename: expected error containing %q, got %v", wantErr, err)
+	}
+}
+
 func testPaths(t *testing.T) config.Paths {
 	t.Helper()
 
@@ -765,7 +801,6 @@ func testPaths(t *testing.T) config.Paths {
 type fakeManagedHostStore struct {
 	hosts       map[string]sshconfig.ImportedHost
 	systemHosts map[string]sshconfig.ImportedHost
-	conflicts   map[string]bool
 	upsertErr   error
 	deleteErr   error
 }
@@ -774,7 +809,6 @@ func newFakeManagedHostStore() *fakeManagedHostStore {
 	return &fakeManagedHostStore{
 		hosts:       make(map[string]sshconfig.ImportedHost),
 		systemHosts: make(map[string]sshconfig.ImportedHost),
-		conflicts:   make(map[string]bool),
 	}
 }
 
@@ -811,10 +845,6 @@ func (s *fakeManagedHostStore) Delete(alias string) error {
 	}
 	delete(s.hosts, alias)
 	return nil
-}
-
-func (s *fakeManagedHostStore) HasAliasConflict(alias string) (bool, error) {
-	return s.conflicts[alias], nil
 }
 
 type fakeSecretStore struct {
