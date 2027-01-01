@@ -23,7 +23,7 @@ import (
 	"vpsm/internal/ui"
 )
 
-type App struct {
+type app struct {
 	ctx       context.Context
 	store     *store.Store
 	inventory inventory.Service
@@ -53,18 +53,18 @@ func Run(args []string) error {
 		_ = st.Close()
 	}()
 
-	app := NewApp(ctx, paths, st)
-	if err := app.inventory.EnsureManagedSetup(); err != nil {
+	a := newApp(ctx, paths, st)
+	if err := a.inventory.EnsureManagedSetup(); err != nil {
 		return err
 	}
 
-	return app.run(args)
+	return a.run(args)
 }
 
-func NewApp(ctx context.Context, paths config.Paths, st *store.Store) App {
+func newApp(ctx context.Context, paths config.Paths, st *store.Store) app {
 	inventoryService := inventory.NewService(paths, st)
 
-	return App{
+	return app{
 		ctx:       ctx,
 		store:     st,
 		inventory: inventoryService,
@@ -73,7 +73,7 @@ func NewApp(ctx context.Context, paths config.Paths, st *store.Store) App {
 	}
 }
 
-func (a App) run(args []string) error {
+func (a app) run(args []string) error {
 	if len(args) == 0 {
 		return a.runTUI()
 	}
@@ -149,7 +149,7 @@ func (a App) run(args []string) error {
 	}
 }
 
-func (a App) runTUI() error {
+func (a app) runTUI() error {
 	hostItems, err := a.inventory.List(a.ctx)
 	if err != nil {
 		return err
@@ -258,7 +258,7 @@ func (a App) runTUI() error {
 	return a.session.Connect(a.ctx, selected)
 }
 
-func (a App) runList(args []string) error {
+func (a app) runList(args []string) error {
 	options, err := parseListOptions(args)
 	if err != nil {
 		return err
@@ -272,7 +272,7 @@ func (a App) runList(args []string) error {
 	return writeHostList(os.Stdout, hostItems, options)
 }
 
-func (a App) runShow(alias string, args []string) error {
+func (a app) runShow(alias string, args []string) error {
 	options, err := parseShowOptions(args)
 	if err != nil {
 		return err
@@ -287,7 +287,7 @@ func (a App) runShow(alias string, args []string) error {
 	return writeHostDetails(os.Stdout, host, options)
 }
 
-func (a App) runAdd(args []string) error {
+func (a app) runAdd(args []string) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
@@ -349,7 +349,7 @@ func (a App) runAdd(args []string) error {
 	return a.runShow(alias, nil)
 }
 
-func (a App) runSet(alias string, args []string) error {
+func (a app) runSet(alias string, args []string) error {
 	alias = hosts.NormalizeAlias(alias)
 	current, err := a.inventory.Get(a.ctx, alias)
 	if err != nil {
@@ -378,7 +378,7 @@ func (a App) runSet(alias string, args []string) error {
 	return a.runShow(plan.effectiveAlias, nil)
 }
 
-func (a App) runSetSecret(alias string, args []string, commandName, label string, set func(string, string) error) error {
+func (a app) runSetSecret(alias string, args []string, commandName, label string, set func(string, string) error) error {
 	if err := secret.AvailableError(); err != nil {
 		return err
 	}
@@ -412,7 +412,7 @@ func (a App) runSetSecret(alias string, args []string, commandName, label string
 	return a.runShow(alias, nil)
 }
 
-func (a App) runClearSecret(alias, label string, clearSecret func(string) error) error {
+func (a app) runClearSecret(alias, label string, clearSecret func(string) error) error {
 	alias = hosts.NormalizeAlias(alias)
 	if _, err := a.inventory.Get(a.ctx, alias); err != nil {
 		return err
@@ -426,7 +426,7 @@ func (a App) runClearSecret(alias, label string, clearSecret func(string) error)
 	return a.runShow(alias, nil)
 }
 
-func (a App) runDelete(alias string) error {
+func (a app) runDelete(alias string) error {
 	alias = hosts.NormalizeAlias(alias)
 	host, err := a.inventory.Get(a.ctx, alias)
 	if err != nil {
@@ -451,7 +451,7 @@ func (a App) runDelete(alias string) error {
 	return nil
 }
 
-func (a App) runFavorite(alias, mode string) error {
+func (a app) runFavorite(alias, mode string) error {
 	alias = hosts.NormalizeAlias(alias)
 	if _, err := a.inventory.Get(a.ctx, alias); err != nil {
 		return err
