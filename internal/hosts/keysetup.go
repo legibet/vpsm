@@ -45,6 +45,7 @@ func (s HostService) SetupManagedHostKey(ctx context.Context, alias string, stdi
 		HostName:     managedHost.HostName,
 		User:         managedHost.User,
 		Port:         managedHost.Port,
+		Source:       managedHost.Source,
 		Managed:      true,
 		IdentityFile: managedHost.IdentityFile,
 	}, creds, stdin, stdout, stderr)

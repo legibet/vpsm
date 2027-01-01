@@ -635,6 +635,7 @@ func TestSetupManagedHostKeyWritesBackIdentityFile(t *testing.T) {
 		Alias:    "prod-1",
 		HostName: "203.0.113.10",
 		User:     "root",
+		Source:   "/home/me/.ssh/vpsm.conf",
 	}
 	passwords := newFakeSecretStore()
 	passwords.values["prod-1"] = "secret"
@@ -665,8 +666,12 @@ func TestSetupManagedHostKeyWritesBackIdentityFile(t *testing.T) {
 	if host.IdentityFile != "~/.ssh/vpsm/prod-1_ed25519" {
 		t.Fatalf("unexpected identity file: %q", host.IdentityFile)
 	}
-	if keySetup.lastAlias != "prod-1" {
-		t.Fatalf("expected key setup to target prod-1, got %q", keySetup.lastAlias)
+	if keySetup.lastHost.Alias != "prod-1" {
+		t.Fatalf("expected key setup to target prod-1, got %q", keySetup.lastHost.Alias)
+	}
+	// Without the alias, ssh would skip settings such as ProxyJump.
+	if !sshutil.CanUseAlias(keySetup.lastHost) {
+		t.Fatal("expected key setup to connect through the SSH config alias")
 	}
 	if keySetup.lastCreds.Password != "secret" {
 		t.Fatalf("expected stored password to be passed through, got %q", keySetup.lastCreds.Password)
@@ -945,13 +950,13 @@ type fakeKeySetupRunner struct {
 	result    keySetupResult
 	err       error
 	calls     int
-	lastAlias string
+	lastHost  model.Host
 	lastCreds sshutil.AuthCredentials
 }
 
 func (s *fakeKeySetupRunner) Setup(ctx context.Context, host model.Host, creds sshutil.AuthCredentials, stdin io.Reader, stdout, stderr io.Writer) (keySetupResult, error) {
 	s.calls++
-	s.lastAlias = host.Alias
+	s.lastHost = host
 	s.lastCreds = creds
 	if s.err != nil {
 		return keySetupResult{}, s.err
