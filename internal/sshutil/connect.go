@@ -21,50 +21,74 @@ type AuthCredentials struct {
 }
 
 // BuildCommandWithCredentials builds an ssh command with full credential support.
-func BuildCommandWithCredentials(ctx context.Context, host model.Host, creds AuthCredentials) (*exec.Cmd, error) {
+// Callers must invoke the returned cleanup function when the command exits or
+// fails to start.
+func BuildCommandWithCredentials(ctx context.Context, host model.Host, creds AuthCredentials) (*exec.Cmd, func(), error) {
 	return buildSSHCommandContext(ctx, host, creds, nil)
 }
 
 // BuildSubsystemCommandWithCredentials builds an ssh subsystem command with full
-// credential support.
-func BuildSubsystemCommandWithCredentials(ctx context.Context, host model.Host, creds AuthCredentials, subsystem string) (*exec.Cmd, error) {
+// credential support. Callers must invoke the returned cleanup function when the
+// command exits, fails to start, or completes authentication.
+func BuildSubsystemCommandWithCredentials(ctx context.Context, host model.Host, creds AuthCredentials, subsystem string) (*exec.Cmd, func(), error) {
 	subsystem = strings.TrimSpace(subsystem)
 	if subsystem == "" {
-		return nil, fmt.Errorf("ssh subsystem is required")
+		return nil, nil, fmt.Errorf("ssh subsystem is required")
 	}
 
 	return buildSSHCommandContext(ctx, host, creds, []string{"-s", subsystem})
 }
 
-func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCredentials, extraArgs []string) (*exec.Cmd, error) {
+func buildSSHCommandContext(ctx context.Context, host model.Host, creds AuthCredentials, extraArgs []string) (*exec.Cmd, func(), error) {
 	args, err := BuildArgs(host)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	args = append(args, extraArgs...)
 
 	cmdArgs := args
 	needAskpass := strings.TrimSpace(creds.Password) != "" || strings.TrimSpace(creds.Passphrase) != ""
 	if !needAskpass {
-		return exec.CommandContext(ctx, "ssh", cmdArgs...), nil
+		return exec.CommandContext(ctx, "ssh", cmdArgs...), func() {}, nil
 	}
 
 	askpassPath, err := os.Executable()
 	if err != nil {
-		return nil, fmt.Errorf("resolve vpsm binary for ssh askpass: %w", err)
+		return nil, nil, fmt.Errorf("resolve vpsm binary for ssh askpass: %w", err)
+	}
+
+	broker, brokerAddr, brokerToken, err := startAskpassBroker(host, creds)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	cmdArgs = append([]string{"-o", "PreferredAuthentications=publickey,password,keyboard-interactive"}, cmdArgs...)
 	cmd := exec.CommandContext(ctx, "ssh", cmdArgs...)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(filteredAskpassEnv(os.Environ()),
 		"DISPLAY=vpsm:0",
 		"SSH_ASKPASS="+askpassPath,
 		"SSH_ASKPASS_REQUIRE=prefer",
 		askpassModeEnv+"=1",
-		askpassPasswordEnv+"="+creds.Password,
-		askpassPassphraseEnv+"="+creds.Passphrase,
+		askpassAddrEnv+"="+brokerAddr,
+		askpassTokenEnv+"="+brokerToken,
 	)
-	return cmd, nil
+	return cmd, broker.Close, nil
+}
+
+func filteredAskpassEnv(environ []string) []string {
+	filtered := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "DISPLAY", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+			askpassModeEnv, askpassAddrEnv, askpassTokenEnv,
+			"VPSM_SSH_PASSWORD", "VPSM_SSH_PASSPHRASE":
+			continue
+		default:
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
 }
 
 // BuildArgs builds the ssh CLI arguments for a host.

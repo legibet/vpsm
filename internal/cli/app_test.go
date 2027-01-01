@@ -6,11 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"vpsm/internal/config"
 	"vpsm/internal/model"
 	"vpsm/internal/sshconfig"
+	"vpsm/internal/sshutil"
 	"vpsm/internal/store"
 )
 
@@ -137,9 +139,16 @@ func TestBuildSetUpdateRejectsConflictingPasswordFlags(t *testing.T) {
 
 func TestRunAnswersAskpassPrompts(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("VPSM_SSH_ASKPASS", "1")
-	t.Setenv("VPSM_SSH_PASSWORD", `p@ss !^&|%PATH%$HOME"'`)
-	t.Setenv("VPSM_SSH_PASSPHRASE", "key phrase")
+
+	host := model.Host{
+		Alias:    "host",
+		HostName: "host",
+		User:     "user",
+	}
+	creds := sshutil.AuthCredentials{
+		Password:   `p@ss !^&|%PATH%$HOME"'`,
+		Passphrase: "key phrase",
+	}
 
 	tests := []struct {
 		prompt string
@@ -151,6 +160,22 @@ func TestRunAnswersAskpassPrompts(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.prompt, func(t *testing.T) {
+			cmd, cleanup, err := sshutil.BuildCommandWithCredentials(t.Context(), host, creds)
+			if err != nil {
+				t.Fatalf("build command: %v", err)
+			}
+			defer cleanup()
+
+			for _, entry := range cmd.Env {
+				key, val, ok := strings.Cut(entry, "=")
+				if !ok {
+					continue
+				}
+				if key == "VPSM_SSH_ASKPASS" || key == "VPSM_SSH_ASKPASS_ADDR" || key == "VPSM_SSH_ASKPASS_TOKEN" {
+					t.Setenv(key, val)
+				}
+			}
+
 			reader, writer, err := os.Pipe()
 			if err != nil {
 				t.Fatalf("create pipe: %v", err)

@@ -53,10 +53,11 @@ func (s Service) Connect(ctx context.Context, alias string) error {
 		}
 	}
 
-	cmd, err := sshutil.BuildCommandWithCredentials(ctx, host, creds)
+	cmd, cleanup, err := sshutil.BuildCommandWithCredentials(ctx, host, creds)
 	if err != nil {
 		return err
 	}
+	defer cleanup()
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
