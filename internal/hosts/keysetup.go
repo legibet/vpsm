@@ -40,19 +40,14 @@ func (s HostService) SetupManagedHostKey(ctx context.Context, alias string, stdi
 	}
 
 	result, err := s.keySetup.Setup(ctx, model.Host{
-		Alias:         managedHost.Alias,
-		DisplayName:   managedHost.DisplayName,
-		HostName:      managedHost.HostName,
-		User:          managedHost.User,
-		Port:          managedHost.Port,
-		Source:        managedHost.Source,
-		Managed:       true,
-		IdentityFile:  managedHost.IdentityFile,
-		ProxyJump:     managedHost.ProxyJump,
-		ProxyCommand:  managedHost.ProxyCommand,
-		ForwardAgent:  managedHost.ForwardAgent,
-		LocalForward:  managedHost.LocalForward,
-		RemoteForward: managedHost.RemoteForward,
+		Alias:        managedHost.Alias,
+		DisplayName:  managedHost.DisplayName,
+		HostName:     managedHost.HostName,
+		User:         managedHost.User,
+		Port:         managedHost.Port,
+		Source:       managedHost.Source,
+		Managed:      true,
+		IdentityFile: managedHost.IdentityFile,
 	}, creds, stdin, stdout, stderr)
 	if err != nil {
 		return err
