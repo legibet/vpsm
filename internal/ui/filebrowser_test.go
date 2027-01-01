@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	lipgloss "charm.land/lipgloss/v2"
 
 	"vpsm/internal/filexfer"
 )
@@ -475,5 +476,30 @@ func TestCanceledScanResultIsDropped(t *testing.T) {
 	m = updated.(fileBrowserModel)
 	if m.mode != fileBrowserModeBrowse || m.transfer != nil {
 		t.Fatalf("expected stale scan result to be dropped, got mode %v", m.mode)
+	}
+}
+
+func TestPromptAcceptsPaste(t *testing.T) {
+	t.Parallel()
+
+	m := testFileBrowserModel()
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "a", Code: 'a'})
+	updated, _ = updated.(fileBrowserModel).Update(tea.PasteMsg{Content: "release-2026"})
+	m = updated.(fileBrowserModel)
+
+	if m.mode != fileBrowserModePrompt || m.prompt.input.Value() != "release-2026" {
+		t.Fatalf("expected pasted name in prompt, got mode %v value %q", m.mode, m.prompt.input.Value())
+	}
+}
+
+func TestRenderFileEntryFitsWideNames(t *testing.T) {
+	t.Parallel()
+
+	m := testFileBrowserModel()
+	entry := filexfer.Entry{Name: "日本語の長いファイル名.txt", Path: "/tmp/project/日本語の長いファイル名.txt", Size: 2048}
+	const width = 30
+	rendered := m.renderFileEntry(m.localPane, entry, width)
+	if got := lipgloss.Width(rendered); got != width {
+		t.Fatalf("expected entry width %d, got %d: %q", width, got, rendered)
 	}
 }

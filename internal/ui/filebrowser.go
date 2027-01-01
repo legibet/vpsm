@@ -14,6 +14,7 @@ import (
 	textinput "charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"vpsm/internal/filexfer"
 )
@@ -455,8 +456,13 @@ func (m fileBrowserModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setStatus(transferTitle(targetSide)+" complete", statusSuccess)
 		return m, loadPaneCmd(m.ctx, targetSide, m.pane(targetSide).cwd, m.showHidden, m.remote, transfer.selectName)
 	case tea.PasteMsg:
-		if m.mode == fileBrowserModeSearch {
+		switch m.mode {
+		case fileBrowserModeSearch:
 			return m.updateSearchPaste(msg)
+		case fileBrowserModePrompt:
+			var cmd tea.Cmd
+			m.prompt.input, cmd = m.prompt.input.Update(msg)
+			return m, cmd
 		}
 	}
 
@@ -1077,7 +1083,7 @@ func (m fileBrowserModel) renderFilePane(pane filePane, width, height int) strin
 		rightMeta = fmt.Sprintf("%d/%d", len(pane.entries), len(pane.allEntries))
 	}
 	titleLine := joinAligned(titleStyle.Render(title), metaStyle.Render(rightMeta), contentWidth)
-	pathLine := metaStyle.Render(truncatePath(pathLabel, contentWidth))
+	pathLine := metaStyle.Render(ansi.Truncate(pathLabel, contentWidth, "…"))
 	searchLine := m.renderFileSearchLine(pane, contentWidth)
 
 	rows := []string{titleLine, pathLine, searchLine}
@@ -1131,7 +1137,7 @@ func (m fileBrowserModel) renderFileEntry(pane filePane, item filexfer.Entry, wi
 	name := item.DisplayName()
 	meta := formatEntryMeta(item)
 	leftMax := max(width-lipgloss.Width(prefix)-lipgloss.Width(meta)-1, 4)
-	name = truncatePath(name, leftMax)
+	name = ansi.Truncate(name, leftMax, "…")
 
 	left := prefix + nameStyle.Render(name)
 	return joinAligned(left, metaStyle.Render(meta), width)
@@ -1365,20 +1371,6 @@ func (m fileBrowserModel) entriesViewportHeight() int {
 func joinAligned(left, right string, width int) string {
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 1)
 	return left + strings.Repeat(" ", gap) + right
-}
-
-func truncatePath(value string, width int) string {
-	if width < 1 {
-		return ""
-	}
-	runes := []rune(value)
-	if len(runes) <= width {
-		return value
-	}
-	if width == 1 {
-		return "…"
-	}
-	return string(runes[:width-1]) + "…"
 }
 
 func formatEntryMeta(entry filexfer.Entry) string {
