@@ -320,16 +320,20 @@ func sanitizeLine(line string) string {
 	return strings.TrimSpace(builder.String())
 }
 
+// parseValues splits directive arguments on whitespace outside quotes. Like
+// OpenSSH, it accepts both single and double quotes.
 func parseValues(raw string) []string {
 	var values []string
 	var current strings.Builder
-	quoted := false
+	var quote rune
 
 	for _, r := range raw {
 		switch {
-		case r == '"':
-			quoted = !quoted
-		case !quoted && unicode.IsSpace(r):
+		case r == quote:
+			quote = 0
+		case quote == 0 && (r == '"' || r == '\''):
+			quote = r
+		case quote == 0 && unicode.IsSpace(r):
 			if current.Len() > 0 {
 				values = append(values, current.String())
 				current.Reset()
@@ -341,7 +345,6 @@ func parseValues(raw string) []string {
 	if current.Len() > 0 {
 		values = append(values, current.String())
 	}
-
 	return values
 }
 
