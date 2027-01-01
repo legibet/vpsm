@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	lipgloss "charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"vpsm/internal/model"
@@ -322,4 +323,33 @@ func TestHostFormViewError(t *testing.T) {
 			t.Fatalf("expected error directly after passphrase status (line %d), got line %d", passphraseIdx+1, errIdx)
 		}
 	})
+}
+
+func TestHostFormErrorStaysVisibleWhenScrolled(t *testing.T) {
+	t.Parallel()
+
+	const width, height = 48, 22 // a 24-row terminal
+	for _, focus := range []struct {
+		field int
+		label string
+	}{
+		{fieldAlias, "Alias *"},
+		{fieldRemoteForward, "RemoteFwd"},
+	} {
+		form := newAddForm()
+		_ = form.init()
+		_ = form.setFocus(focus.field)
+		form.errorText = "write managed ssh config: open ~/.ssh/vpsm.conf: permission denied"
+
+		rendered := form.view(newStyles(), width, height)
+		plain := ansi.Strip(rendered)
+		for _, want := range []string{"write managed", "denied", focus.label} {
+			if !strings.Contains(plain, want) {
+				t.Errorf("focus %s: expected %q in view:\n%s", focus.label, want, plain)
+			}
+		}
+		if got := lipgloss.Height(rendered); got != height {
+			t.Errorf("focus %s: expected height %d, got %d", focus.label, height, got)
+		}
+	}
 }

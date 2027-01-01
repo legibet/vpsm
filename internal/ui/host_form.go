@@ -440,17 +440,18 @@ func (f hostForm) view(styles styleSet, width, height int) string {
 		)
 	}
 
-	if strings.TrimSpace(f.errorText) != "" {
-		if !f.editMode {
-			rows = append(rows, "")
-		}
-		rows = append(rows, styles.errorText.Render(f.errorText))
-	}
-
 	body := lipgloss.JoinVertical(lipgloss.Left, rows...)
-
 	availableHeight := height - styles.panelActive.GetVerticalFrameSize()
-	body = scrollFormContent(body, focusLine, availableHeight)
+
+	if strings.TrimSpace(f.errorText) == "" {
+		body = scrollFormContent(body, focusLine, availableHeight)
+	} else {
+		// The error stays below the scrolled fields so it is visible from any field.
+		innerWidth := width - styles.panelActive.GetHorizontalFrameSize()
+		errorBlock := styles.errorText.Width(innerWidth).Render(f.errorText)
+		body = scrollFormContent(body, focusLine, max(availableHeight-lipgloss.Height(errorBlock), 1))
+		body = lipgloss.JoinVertical(lipgloss.Left, body, errorBlock)
+	}
 
 	return styles.panelActive.Width(width).Height(height).Render(body)
 }
