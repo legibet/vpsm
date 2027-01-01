@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,7 @@ type secretStore interface {
 }
 
 type metadataStore interface {
+	GetHost(ctx context.Context, alias string) (model.Host, error)
 	EnsureHost(ctx context.Context, alias string) error
 	SetFavorite(ctx context.Context, alias string, favorite bool) (model.Host, error)
 	DeleteMetadata(ctx context.Context, alias string) error
@@ -111,6 +113,11 @@ type secretSnapshot struct {
 	ok    bool
 }
 
+type favoriteSnapshot struct {
+	exists   bool
+	favorite bool
+}
+
 // NormalizeAlias trims user input before host operations use it as a stable key.
 func NormalizeAlias(alias string) string {
 	return strings.TrimSpace(alias)
@@ -131,6 +138,14 @@ func (s HostService) AddManagedHost(ctx context.Context, input AddManagedHostInp
 	passphraseState, err := loadSecretSnapshot(s.passphrases, alias)
 	if err != nil {
 		return err
+	}
+
+	favoriteState := favoriteSnapshot{}
+	if input.Favorite {
+		favoriteState, err = s.loadFavoriteSnapshot(ctx, alias)
+		if err != nil {
+			return err
+		}
 	}
 
 	host := sshconfig.ImportedHost{
@@ -163,13 +178,6 @@ func (s HostService) AddManagedHost(ctx context.Context, input AddManagedHostInp
 		return withRollback(err, rollbackErr)
 	}
 
-	if err := s.metadata.DeleteMetadata(ctx, alias); err != nil {
-		rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
-		rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
-		rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, managedHostSnapshot{}))
-		return withRollback(err, rollbackErr)
-	}
-
 	if input.Favorite {
 		if err := s.metadata.EnsureHost(ctx, alias); err != nil {
 			rollbackErr := restoreSecret(s.passphrases, alias, passphraseState)
@@ -179,7 +187,7 @@ func (s HostService) AddManagedHost(ctx context.Context, input AddManagedHostInp
 		}
 
 		if _, err := s.metadata.SetFavorite(ctx, alias, true); err != nil {
-			rollbackErr := s.metadata.DeleteMetadata(ctx, alias)
+			rollbackErr := s.restoreFavorite(ctx, alias, favoriteState)
 			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passphrases, alias, passphraseState))
 			rollbackErr = errors.Join(rollbackErr, restoreSecret(s.passwords, alias, passwordState))
 			rollbackErr = errors.Join(rollbackErr, s.restoreManagedHost(alias, managedHostSnapshot{}))
@@ -640,6 +648,20 @@ func restoreSecret(store secretStore, alias string, snapshot secretSnapshot) err
 	return store.Delete(alias)
 }
 
+func (s HostService) loadFavoriteSnapshot(ctx context.Context, alias string) (favoriteSnapshot, error) {
+	host, err := s.metadata.GetHost(ctx, alias)
+	if err == nil {
+		return favoriteSnapshot{
+			exists:   true,
+			favorite: host.Favorite,
+		}, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return favoriteSnapshot{}, nil
+	}
+	return favoriteSnapshot{}, err
+}
+
 func (s HostService) restoreManagedHost(alias string, snapshot managedHostSnapshot) error {
 	if snapshot.ok {
 		return s.managedHosts.Upsert(snapshot.host)
@@ -663,6 +685,15 @@ func (s HostService) loadOverlaySnapshot(alias string) (managedHostSnapshot, err
 		return managedHostSnapshot{}, nil
 	}
 	return managedHostSnapshot{host: host, ok: true}, nil
+}
+
+func (s HostService) restoreFavorite(ctx context.Context, alias string, snapshot favoriteSnapshot) error {
+	if !snapshot.exists {
+		return s.metadata.DeleteMetadata(ctx, alias)
+	}
+
+	_, err := s.metadata.SetFavorite(ctx, alias, snapshot.favorite)
+	return err
 }
 
 func hasOverlayFields(host sshconfig.ImportedHost) bool {
