@@ -112,7 +112,7 @@ func (f *RemoteFS) ReadDir(ctx context.Context, dirPath string, showHidden bool)
 		entries = append(entries, entry)
 	}
 
-	SortEntries(entries)
+	sortEntries(entries)
 	return entries, nil
 }
 
@@ -125,7 +125,7 @@ func (f *RemoteFS) listDir(ctx context.Context, dirPath string) ([]Entry, error)
 
 	entries := make([]Entry, 0, len(items))
 	for _, item := range items {
-		entries = append(entries, EntryFromFileInfo(path.Join(dirPath, item.Name()), item))
+		entries = append(entries, entryFromFileInfo(path.Join(dirPath, item.Name()), item))
 	}
 	return entries, nil
 }
@@ -169,7 +169,7 @@ func (f *RemoteFS) replaceFile(oldPath, newPath string) error {
 		return nil
 	}
 
-	if err := f.client.Remove(newPath); err != nil && !isRemoteNotExist(err) {
+	if err := f.client.Remove(newPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove existing remote file %q: %w", newPath, err)
 	}
 	if err := f.client.Rename(oldPath, newPath); err != nil {
@@ -214,8 +214,4 @@ func (f *RemoteFS) clientWriter(path string, mode os.FileMode) (io.WriteCloser, 
 		}
 	}
 	return file, nil
-}
-
-func isRemoteNotExist(err error) bool {
-	return errors.Is(err, os.ErrNotExist)
 }

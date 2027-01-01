@@ -20,7 +20,7 @@ type Entry struct {
 	ModTime  time.Time
 }
 
-func EntryFromFileInfo(fullPath string, info os.FileInfo) Entry {
+func entryFromFileInfo(fullPath string, info os.FileInfo) Entry {
 	name := info.Name()
 	return Entry{
 		Name:     name,
@@ -67,7 +67,7 @@ func (e Entry) DisplayName() string {
 	return e.Name
 }
 
-func SortEntries(entries []Entry) {
+func sortEntries(entries []Entry) {
 	sort.SliceStable(entries, func(i, j int) bool {
 		left := entries[i]
 		right := entries[j]

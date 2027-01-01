@@ -20,7 +20,7 @@ type versionInfo struct {
 	Date    string `json:"date"`
 }
 
-func (a App) runVersion(args []string) error {
+func (a app) runVersion(args []string) error {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 

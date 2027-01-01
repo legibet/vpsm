@@ -15,7 +15,7 @@ type Paths struct {
 	ManagedConfigPath string
 }
 
-func ResolvePaths() (Paths, error) {
+func resolvePaths() (Paths, error) {
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		return Paths{}, fmt.Errorf("resolve user config dir: %w", err)
@@ -37,7 +37,7 @@ func ResolvePaths() (Paths, error) {
 }
 
 func EnsureAppDir() (Paths, error) {
-	paths, err := ResolvePaths()
+	paths, err := resolvePaths()
 	if err != nil {
 		return Paths{}, err
 	}

@@ -25,7 +25,6 @@ type Options struct {
 	SetupHostKey   func(alias string, stdin io.Reader, stdout, stderr io.Writer) error
 	OpenFiles      func(alias string) (*exec.Cmd, error)
 	InitialStatus  string
-	InitialQuery   string
 }
 
 type uiMode int
@@ -96,7 +95,6 @@ type tuiModel struct {
 func Run(options Options) (string, error) {
 	m := tuiModel{
 		hosts:          options.Hosts,
-		query:          options.InitialQuery,
 		status:         options.InitialStatus,
 		styles:         newStyles(),
 		toggleFavorite: options.ToggleFavorite,

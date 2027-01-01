@@ -81,7 +81,7 @@ func (f *RemoteFS) PlanUpload(ctx context.Context, localPath, remotePath string)
 			if err != nil {
 				return Entry{}, fmt.Errorf("stat local path %q: %w", p, err)
 			}
-			return EntryFromFileInfo(p, info), nil
+			return entryFromFileInfo(p, info), nil
 		},
 		readDir: func(_ context.Context, dir string) ([]Entry, error) {
 			return listLocalDir(dir)
@@ -103,7 +103,7 @@ func (f *RemoteFS) PlanDownload(ctx context.Context, remotePath, localPath strin
 			if err != nil {
 				return Entry{}, fmt.Errorf("stat remote path %q: %w", p, err)
 			}
-			return EntryFromFileInfo(p, info), nil
+			return entryFromFileInfo(p, info), nil
 		},
 		readDir: f.listDir,
 		readLink: func(p string) (string, error) {
@@ -280,7 +280,7 @@ func (f *RemoteFS) transferItem(ctx context.Context, upload bool, dstRoot *os.Ro
 		case itemDir:
 			return f.client.MkdirAll(item.dst)
 		case itemSymlink:
-			if err := f.client.Remove(item.dst); err != nil && !isRemoteNotExist(err) {
+			if err := f.client.Remove(item.dst); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove existing remote path %q: %w", item.dst, err)
 			}
 			return f.client.Symlink(item.linkTarget, item.dst)
@@ -345,7 +345,7 @@ func (f *RemoteFS) uploadFileAtomically(ctx context.Context, item transferItem, 
 
 	cleanupTemp := func(baseErr error) error {
 		removeErr := f.client.Remove(tempPath)
-		if removeErr != nil && !isRemoteNotExist(removeErr) {
+		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			return errors.Join(baseErr, fmt.Errorf("cleanup remote temp file %q: %w", tempPath, removeErr))
 		}
 		return baseErr

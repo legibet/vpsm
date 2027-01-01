@@ -88,7 +88,7 @@ func (s Service) List(ctx context.Context) ([]model.Host, error) {
 }
 
 func (s Service) Get(ctx context.Context, alias string) (model.Host, error) {
-	host, ok, err := s.Lookup(ctx, alias)
+	host, ok, err := s.lookup(ctx, alias)
 	if err != nil {
 		return model.Host{}, err
 	}
@@ -98,7 +98,7 @@ func (s Service) Get(ctx context.Context, alias string) (model.Host, error) {
 	return host, nil
 }
 
-func (s Service) Lookup(ctx context.Context, alias string) (model.Host, bool, error) {
+func (s Service) lookup(ctx context.Context, alias string) (model.Host, bool, error) {
 	alias = strings.TrimSpace(alias)
 	if alias == "" {
 		return model.Host{}, false, nil
