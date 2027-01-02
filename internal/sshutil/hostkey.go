@@ -90,29 +90,38 @@ func parseResolvedSSHConfig(output string) (resolvedSSHConfig, error) {
 	var cfg resolvedSSHConfig
 
 	for line := range strings.SplitSeq(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
 
-		key := fields[0]
-		values := fields[1:]
+		idx := strings.IndexAny(line, " \t")
+		if idx < 0 {
+			continue
+		}
+
+		key := line[:idx]
+		rawValue := strings.TrimSpace(line[idx+1:])
+		if rawValue == "" {
+			continue
+		}
 
 		switch key {
 		case "hostname":
-			cfg.HostName = values[0]
+			cfg.HostName = strings.Fields(rawValue)[0]
 		case "hostkeyalias":
-			cfg.HostKeyAlias = values[0]
+			cfg.HostKeyAlias = strings.Fields(rawValue)[0]
 		case "port":
-			port, err := strconv.Atoi(values[0])
+			portStr := strings.Fields(rawValue)[0]
+			port, err := strconv.Atoi(portStr)
 			if err != nil {
-				return resolvedSSHConfig{}, fmt.Errorf("parse ssh port %q: %w", values[0], err)
+				return resolvedSSHConfig{}, fmt.Errorf("parse ssh port %q: %w", portStr, err)
 			}
 			cfg.Port = port
 		case "stricthostkeychecking":
-			cfg.StrictHostKeyChecking = strings.ToLower(values[0])
+			cfg.StrictHostKeyChecking = strings.ToLower(strings.Fields(rawValue)[0])
 		case "userknownhostsfile", "globalknownhostsfile":
-			cfg.KnownHostsFiles = append(cfg.KnownHostsFiles, values...)
+			cfg.KnownHostsFiles = append(cfg.KnownHostsFiles, parseKnownHostsFiles(rawValue)...)
 		}
 	}
 
@@ -129,6 +138,79 @@ func parseResolvedSSHConfig(output string) (resolvedSSHConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+// parseKnownHostsFiles splits a raw userknownhostsfile/globalknownhostsfile
+// value from `ssh -G` without breaking spaces inside paths. OpenSSH emits
+// unquoted paths even when they contain spaces, so unquoted multi-path lines
+// are split on whitespace only before a quoted token or a root path prefix.
+func parseKnownHostsFiles(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+
+	var paths []string
+	for i := 0; i < len(raw); {
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i >= len(raw) {
+			break
+		}
+
+		if raw[i] == '"' {
+			i++
+			end := strings.IndexByte(raw[i:], '"')
+			if end < 0 {
+				if token := raw[i:]; token != "" {
+					paths = append(paths, token)
+				}
+				break
+			}
+			if token := raw[i : i+end]; token != "" {
+				paths = append(paths, token)
+			}
+			i += end + 1
+			continue
+		}
+
+		start := i
+		for i < len(raw) {
+			if raw[i] != ' ' && raw[i] != '\t' {
+				i++
+				continue
+			}
+
+			next := i
+			for next < len(raw) && (raw[next] == ' ' || raw[next] == '\t') {
+				next++
+			}
+			if next >= len(raw) || raw[next] == '"' || hasKnownHostsPathPrefix(raw[next:]) {
+				break
+			}
+			i = next
+		}
+
+		if token := raw[start:i]; token != "" {
+			paths = append(paths, token)
+		}
+	}
+
+	return paths
+}
+
+func hasKnownHostsPathPrefix(s string) bool {
+	if strings.HasPrefix(s, "/") ||
+		strings.HasPrefix(s, "~/") ||
+		strings.HasPrefix(s, `~\`) ||
+		strings.HasPrefix(s, `\\`) {
+		return true
+	}
+	if len(s) >= 3 && (('a' <= s[0] && s[0] <= 'z') || ('A' <= s[0] && s[0] <= 'Z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		return true
+	}
+	return false
 }
 
 func (cfg resolvedSSHConfig) usesAutomaticHostKeyHandling() bool {
