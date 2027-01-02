@@ -506,3 +506,57 @@ func TestManagedConfigSupportsPathsWithSpaces(t *testing.T) {
 		t.Fatalf("expected both hosts to keep identity file %q, got %+v", keyPath, hosts)
 	}
 }
+
+func TestEnsureManagedConfigRecognizesEqualsInclude(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		separator string
+		quoted    bool
+	}{
+		{name: "compact", separator: "="},
+		{name: "spaced", separator: " = "},
+		{name: "trailing space", separator: "= "},
+		{name: "leading space", separator: " ="},
+		{name: "quoted path", separator: "=", quoted: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dirName := ".ssh"
+			if tc.quoted {
+				dirName = filepath.Join("Jane O'Doe", ".ssh")
+			}
+			sshDir := filepath.Join(t.TempDir(), dirName)
+			mainPath := filepath.Join(sshDir, "config")
+			managedPath := filepath.Join(sshDir, "vpsm.conf")
+			if err := os.MkdirAll(sshDir, 0o700); err != nil {
+				t.Fatalf("mkdir ssh dir: %v", err)
+			}
+
+			includeTarget := managedPath
+			if tc.quoted {
+				includeTarget = `"` + managedPath + `"`
+			}
+			content := "Include" + tc.separator + includeTarget + "\n\nHost prod\n  HostName 10.0.0.1\n"
+			if err := os.WriteFile(mainPath, []byte(content), 0o600); err != nil {
+				t.Fatalf("write main config: %v", err)
+			}
+
+			if err := EnsureManagedConfig(mainPath, managedPath); err != nil {
+				t.Fatalf("ensure managed config: %v", err)
+			}
+
+			got, err := os.ReadFile(mainPath)
+			if err != nil {
+				t.Fatalf("read main config: %v", err)
+			}
+			if string(got) != content {
+				t.Fatalf("expected main config unchanged %q, got %q", content, string(got))
+			}
+		})
+	}
+}

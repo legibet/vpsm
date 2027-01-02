@@ -252,3 +252,116 @@ func TestParseValuesHandlesQuotes(t *testing.T) {
 		t.Fatalf("expected %q, got %q", want, got)
 	}
 }
+
+func TestParsePathSupportsEqualsSeparators(t *testing.T) {
+	t.Parallel()
+
+	tempDir := t.TempDir()
+	mainPath := filepath.Join(tempDir, "config")
+	includeDir := filepath.Join(tempDir, "conf.d")
+	if err := os.MkdirAll(includeDir, 0o755); err != nil {
+		t.Fatalf("mkdir include dir: %v", err)
+	}
+
+	includePath := filepath.Join(includeDir, "extra.conf")
+	includeContent := strings.Join([]string{
+		"# vpsm-name: Included Box",
+		"Host=incbox",
+		"  HostName=10.0.0.20",
+		"  User=ops",
+		"  Port=2222",
+		"",
+	}, "\n")
+	if err := os.WriteFile(includePath, []byte(includeContent), 0o644); err != nil {
+		t.Fatalf("write include file: %v", err)
+	}
+
+	content := strings.Join([]string{
+		"Include=" + includePath,
+		"=orphan",
+		"",
+		"Host=compact",
+		"  HostName=10.0.0.10",
+		"  User=ubuntu",
+		"  Port=2201",
+		`  IdentityFile="~/.ssh/my key"`,
+		"  ProxyJump=bastion",
+		"  ProxyCommand=ssh -o StrictHostKeyChecking=no -W %h:%p bastion",
+		"  ForwardAgent=yes",
+		"  LocalForward=8080:localhost:80",
+		"  RemoteForward=3000:localhost:3000",
+		"",
+		"Host = spaced",
+		"  HostName = 10.0.0.11",
+		"  User= deploy",
+		"  Port =2202",
+		"  ProxyCommand ssh -o StrictHostKeyChecking=no -W %h:%p bastion",
+		"",
+		"Host=doubleeq",
+		"  HostName==10.0.0.12",
+		"  User==admin",
+		"",
+	}, "\n")
+	if err := os.WriteFile(mainPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write main config: %v", err)
+	}
+
+	hosts, err := ParsePath(mainPath)
+	if err != nil {
+		t.Fatalf("parse path: %v", err)
+	}
+	if len(hosts) != 4 {
+		t.Fatalf("expected 4 hosts, got %d: %+v", len(hosts), hosts)
+	}
+
+	byAlias := make(map[string]ImportedHost, len(hosts))
+	for _, h := range hosts {
+		byAlias[h.Alias] = h
+	}
+
+	compact, ok := byAlias["compact"]
+	if !ok {
+		t.Fatalf("missing compact host in %+v", hosts)
+	}
+	if compact.HostName != "10.0.0.10" ||
+		compact.User != "ubuntu" ||
+		compact.Port != 2201 ||
+		compact.IdentityFile != "~/.ssh/my key" ||
+		compact.ProxyJump != "bastion" ||
+		compact.ProxyCommand != "ssh -o StrictHostKeyChecking=no -W %h:%p bastion" ||
+		compact.ForwardAgent != "yes" ||
+		!slices.Equal(compact.LocalForward, []string{"8080:localhost:80"}) ||
+		!slices.Equal(compact.RemoteForward, []string{"3000:localhost:3000"}) {
+		t.Fatalf("unexpected compact host: %+v", compact)
+	}
+
+	spaced, ok := byAlias["spaced"]
+	if !ok {
+		t.Fatalf("missing spaced host in %+v", hosts)
+	}
+	if spaced.HostName != "10.0.0.11" ||
+		spaced.User != "deploy" ||
+		spaced.Port != 2202 ||
+		spaced.ProxyCommand != "ssh -o StrictHostKeyChecking=no -W %h:%p bastion" {
+		t.Fatalf("unexpected spaced host: %+v", spaced)
+	}
+
+	incbox, ok := byAlias["incbox"]
+	if !ok {
+		t.Fatalf("missing incbox host in %+v", hosts)
+	}
+	if incbox.DisplayName != "Included Box" ||
+		incbox.HostName != "10.0.0.20" ||
+		incbox.User != "ops" ||
+		incbox.Port != 2222 {
+		t.Fatalf("unexpected incbox host: %+v", incbox)
+	}
+
+	doubleeq, ok := byAlias["doubleeq"]
+	if !ok {
+		t.Fatalf("missing doubleeq host in %+v", hosts)
+	}
+	if doubleeq.HostName != "=10.0.0.12" || doubleeq.User != "=admin" {
+		t.Fatalf("expected double '=' to strip only one '=', got %+v", doubleeq)
+	}
+}

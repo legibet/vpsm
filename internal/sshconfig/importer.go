@@ -181,13 +181,11 @@ func (p *parser) parseFile(path string) error {
 			continue
 		}
 
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
+		key, value, ok := parseDirective(line)
+		if !ok {
+			pendingDisplayName = ""
 			continue
 		}
-
-		key := strings.ToLower(fields[0])
-		value := strings.TrimSpace(line[len(fields[0]):])
 
 		switch key {
 		case "host":
@@ -318,6 +316,33 @@ func sanitizeLine(line string) string {
 	}
 
 	return strings.TrimSpace(builder.String())
+}
+
+// parseDirective splits a sanitized SSH config line into a lowercase keyword
+// and its argument string, accepting whitespace or an optional single '='
+// separator per ssh_config(5).
+func parseDirective(line string) (key, value string, ok bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", "", false
+	}
+
+	sepIdx := strings.IndexFunc(line, func(r rune) bool {
+		return r == '=' || unicode.IsSpace(r)
+	})
+	if sepIdx == -1 {
+		return strings.ToLower(line), "", true
+	}
+	if sepIdx == 0 {
+		return "", "", false
+	}
+
+	key = strings.ToLower(line[:sepIdx])
+	rest := strings.TrimSpace(line[sepIdx:])
+	if after, found := strings.CutPrefix(rest, "="); found {
+		rest = strings.TrimSpace(after)
+	}
+	return key, rest, true
 }
 
 // parseValues splits directive arguments on whitespace outside quotes. Like

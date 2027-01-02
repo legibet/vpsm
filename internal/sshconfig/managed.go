@@ -69,11 +69,11 @@ func hasManagedInclude(mainConfigPath, managedConfigPath, content string) bool {
 		if line == "" {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 || !strings.EqualFold(fields[0], "include") {
+		key, value, ok := parseDirective(line)
+		if !ok || key != "include" {
 			continue
 		}
-		for _, token := range parseValues(strings.TrimSpace(line[len(fields[0]):])) {
+		for _, token := range parseValues(value) {
 			candidate, err := expandHome(token)
 			if err != nil {
 				continue
